@@ -299,9 +299,15 @@ def _validate_block_internal(
         )
     detection_nodes = [node for node in nodes if node.id in detect_ids]
     # The runtime writes test_detected/last_test_detected for every configured
-    # test module. These are first-class detection results, not business
-    # outcomes, so the domain rule accepts them as data-driven fault predicates.
-    runtime_detection_fields = {"test_detected", "last_test_detected"}
+    # test module. It also writes fault_detected as a compatibility alias for
+    # older flow templates. These are first-class detection results, not
+    # business outcomes, so the domain rule accepts them as data-driven
+    # fault predicates.
+    runtime_detection_fields = {
+        "test_detected",
+        "last_test_detected",
+        "fault_detected",
+    }
     written_fault_attrs: set[str] = set(runtime_detection_fields)
     for detection in detection_nodes:
         for outcome in detection.outcomes:
@@ -365,24 +371,31 @@ def _validate_block_internal(
                     "field": "condition",
                 }
             )
+    is_open_duty = "值班" in block.name or "duty" in block.id.lower()
     parent_loop = parent_repair is not None and any(
         edge.source == parent_repair.id and edge.target == block.id
         for edge in all_edges
     )
-    if not edge_exists(repair_ids, main_ids) and not parent_loop:
+    repair_returns_to_main = edge_exists(repair_ids, main_ids)
+    repair_returns_to_detection = edge_exists(repair_ids, detect_ids)
+    if (
+        not repair_returns_to_main
+        and not repair_returns_to_detection
+        and not parent_loop
+    ):
         issues.append(
             {
                 "severity": "error",
                 "code": f"equipment_domain_{label}_missing_loop",
                 "message": (
-                    f"{label}维修后没有返回{main_keyword}主任务，"
+                    f"{label}维修后没有返回{main_keyword}主任务或检测节点，"
                     "子流程内部和父流程都没有形成回路"
                 ),
                 "node_id": block.id,
                 "field": "subflow.edges",
             }
         )
-    if not edge_exists(decision_ids, end_ids):
+    if not edge_exists(decision_ids, end_ids) and not is_open_duty:
         issues.append(
             {
                 "severity": "error",

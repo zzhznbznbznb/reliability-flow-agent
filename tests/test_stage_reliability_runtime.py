@@ -184,7 +184,9 @@ def test_detection_rate_zero_never_detects() -> None:
             record.had_fault and not record.detected
             for record in entity.test_records
         )
-        assert entity.unavailable_time > 0
+        # An actual but undetected fault remains in history but contributes no
+        # unavailable time under the confirmed-fault rule.
+        assert entity.unavailable_time == 0
 
 
 def test_detection_rate_one_detects_and_repairs_every_fault() -> None:
@@ -365,6 +367,6 @@ def test_detected_failure_records_timestamps_and_availability() -> None:
         assert record.detection_time <= record.repair_start_time
         assert record.repair_start_time <= record.repair_end_time
         assert record.unavailable_time == pytest.approx(
-            record.repair_end_time - record.failure_time
+            record.repair_end_time - record.detection_time
         )
         assert record.repaired is True

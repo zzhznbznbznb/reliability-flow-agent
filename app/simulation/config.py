@@ -21,6 +21,43 @@ SIMULATION_UNIT_LABELS: dict[str, str] = {
     "year": "年",
 }
 
+# Fixed time-unit conversion convention. These are project-defined constants,
+# not calendar-aware conversions: no leap years and no variable month lengths.
+HOURS_PER_DAY = 24.0
+DAYS_PER_MONTH = 30.0
+DAYS_PER_YEAR = 365.0
+
+TIME_UNIT_IN_HOURS: dict[str, float] = {
+    "hour": 1.0,
+    "day": HOURS_PER_DAY,
+    "month": DAYS_PER_MONTH * HOURS_PER_DAY,
+    "year": DAYS_PER_YEAR * HOURS_PER_DAY,
+}
+
+# New configurations default to a one-day reliability judgement step. This is
+# independent from the simulation time unit: 1 day becomes 1/365 year, 1/30
+# month, or 1 day at runtime. A legacy configuration that needs the old meaning
+# can still pass ``reliability_step_unit=None`` explicitly; its step is then
+# interpreted in ``simulation_unit`` and marked as legacy.
+DEFAULT_RELIABILITY_STEP = 1.0
+DEFAULT_RELIABILITY_STEP_UNIT: SimulationUnit = "day"
+
+
+def time_unit_factor(from_unit: str, to_unit: str) -> float:
+    """Return the fixed conversion factor from one time unit to another."""
+
+    if from_unit not in TIME_UNIT_IN_HOURS:
+        raise ValueError(f"不支持的时间单位: {from_unit}")
+    if to_unit not in TIME_UNIT_IN_HOURS:
+        raise ValueError(f"不支持的时间单位: {to_unit}")
+    return TIME_UNIT_IN_HOURS[from_unit] / TIME_UNIT_IN_HOURS[to_unit]
+
+
+def convert_time(value: float, from_unit: str, to_unit: str) -> float:
+    """Convert a time value with the fixed project time-unit convention."""
+
+    return float(value) * time_unit_factor(from_unit, to_unit)
+
 
 @dataclass(frozen=True)
 class SimulationLimits:
@@ -61,9 +98,34 @@ class SimulationConfig(StrictModel):
     random_seed: int = Field(default=0, ge=0, le=2**63 - 1)
     failure_policy: FailurePolicy = "require_failure_exit"
     failure_sampling: FailureSampling = "time_to_failure"
-    reliability_step: float = Field(default=1.0, gt=0)
+    reliability_step: float = Field(
+        default=DEFAULT_RELIABILITY_STEP, gt=0
+    )
+    reliability_step_unit: SimulationUnit | None = (
+        DEFAULT_RELIABILITY_STEP_UNIT
+    )
     simulation_unit: SimulationUnit = "day"
     project: ProjectParameters | None = None
+
+    @property
+    def reliability_step_unit_resolved(self) -> SimulationUnit:
+        """Resolved step unit; an explicit null keeps the legacy meaning."""
+
+        return self.reliability_step_unit or self.simulation_unit
+
+    @property
+    def reliability_step_unit_is_legacy(self) -> bool:
+        return self.reliability_step_unit is None
+
+    @property
+    def reliability_step_effective(self) -> float:
+        """Step length converted to ``simulation_unit`` for runtime use."""
+
+        return convert_time(
+            self.reliability_step,
+            self.reliability_step_unit_resolved,
+            self.simulation_unit,
+        )
 
     @model_validator(mode="before")
     @classmethod
@@ -141,12 +203,20 @@ class SimulationConfig(StrictModel):
 
 
 __all__ = [
+    "DAYS_PER_MONTH",
+    "DAYS_PER_YEAR",
     "DEFAULT_LIMITS",
+    "DEFAULT_RELIABILITY_STEP",
+    "DEFAULT_RELIABILITY_STEP_UNIT",
     "FailurePolicy",
     "FailureSampling",
+    "HOURS_PER_DAY",
     "ProjectParameters",
     "SIMULATION_UNIT_LABELS",
+    "TIME_UNIT_IN_HOURS",
     "SimulationConfig",
     "SimulationLimits",
     "SimulationUnit",
+    "convert_time",
+    "time_unit_factor",
 ]

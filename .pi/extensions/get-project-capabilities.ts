@@ -271,6 +271,8 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
       "List sequential, conditional, default, failure and loop connections as branches.",
       "Decision exits may only be conditional/default and need at least one of each. Task conditional exits need a default.",
       "Put every missing duration, unclear predicate or unclear target into ambiguities.",
+      "Do not require every duration before structural analysis; omit an unknown duration and record it as a non-blocking ambiguity.",
+      "Ask only for missing facts that block a legal graph, and never ask the user to restate the whole business description.",
       "If analyze_requirements returns valid=false, fix the analysis and resubmit before validating a Process IR.",
       "If an ambiguity blocks generation, ask the user and do not produce a Process IR yet.",
     ],

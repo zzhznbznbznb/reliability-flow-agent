@@ -123,14 +123,6 @@ export default function ProjectPanel({
           >
             {simulationOpen ? "仿真面板已打开" : "仿真面板"}
           </button>
-          <button
-            type="button"
-            className="button compact primary"
-            onClick={onRunSimulation}
-            disabled={!validation.valid || simulationRunning}
-          >
-            {simulationRunning ? "仿真中..." : "运行仿真"}
-          </button>
         </div>
       </div>
 

@@ -24,10 +24,12 @@ export function BusinessEdge({
   let labelY;
 
   if (isBack) {
-    const baseY = Math.max(sourceY, targetY) + 118;
-    path = `M ${sourceX},${sourceY} C ${sourceX},${baseY} ${targetX},${baseY} ${targetX},${targetY}`;
-    labelX = (sourceX + targetX) / 2;
-    labelY = baseY - 8;
+    const laneX = Math.max(sourceX, targetX) + 84;
+    path = `M ${sourceX},${sourceY} C ${laneX},${sourceY + 18} ${laneX},${
+      targetY - 18
+    } ${targetX},${targetY}`;
+    labelX = laneX - 6;
+    labelY = (sourceY + targetY) / 2;
   } else {
     [path, labelX, labelY] = getBezierPath({
       sourceX,
@@ -41,8 +43,7 @@ export function BusinessEdge({
 
   const mergedStyle = {
     stroke: data?.color || "#64748b",
-    strokeWidth: selected ? 2.8 : 1.8,
-    ...(isBack ? { strokeDasharray: "6 4" } : {}),
+    strokeWidth: selected ? 2.8 : 1.7,
     ...style,
   };
 

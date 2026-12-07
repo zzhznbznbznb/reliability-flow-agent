@@ -13,6 +13,7 @@ from pydantic import ConfigDict, Field
 from app.domain.process_ir import StrictModel
 
 EVALUATION_SCHEMA_VERSION = "evaluation/1.0"
+METRIC_SEMANTICS_VERSION = "detection-confirmed/1.0"
 DEFAULT_SMALL_SAMPLE_THRESHOLD = 30
 
 TargetStatus = Literal[
@@ -21,7 +22,7 @@ TargetStatus = Literal[
     "unevaluable",
     "not_configured",
 ]
-EndStateClassification = Literal["good", "bad", "unknown"]
+EndStateClassification = Literal["good", "bad", "unknown", "ongoing"]
 WarningSeverity = Literal["info", "warning"]
 WarningScope = Literal["system", "node", "entity", "experiment"]
 
@@ -121,6 +122,8 @@ class EntityMetrics(StrictModel):
     final_node_id: str
     final_status: str | None = None
     end_state_classification: EndStateClassification
+    end_available: bool | None = None
+    end_unavailable_reason: Literal["failed", "repairing"] | None = None
     failure_count: int = Field(ge=0)
     repair_count: int = Field(ge=0)
     ever_failed: bool
@@ -141,8 +144,15 @@ class OverallMetrics(StrictModel):
     good_end_count: int = Field(ge=0)
     bad_end_count: int = Field(ge=0)
     unknown_end_count: int = Field(ge=0)
+    ongoing_end_count: int = Field(default=0, ge=0)
+    ongoing_end_fraction: float = Field(default=0.0, ge=0, le=1)
     availability_evaluable: bool
     end_availability: float | None = Field(default=None, ge=0, le=1)
+    end_available_count: int | None = Field(default=None, ge=0)
+    end_unavailable_count: int | None = Field(default=None, ge=0)
+    end_failed_count: int | None = Field(default=None, ge=0)
+    end_repairing_count: int | None = Field(default=None, ge=0)
+    end_availability_basis: Literal["simulation_end_snapshot"] | None = None
     observed_good_end_fraction: float = Field(ge=0, le=1)
     total_failure_count: int = Field(ge=0)
     runtime_failure_counter_total: int = Field(ge=0)
@@ -192,6 +202,7 @@ class TargetResult(StrictModel):
 
 class EvaluationResult(StrictModel):
     schema_version: Literal["evaluation/1.0"] = EVALUATION_SCHEMA_VERSION
+    metric_semantics_version: str = "evaluation/1.0"
     process_binding: ProcessBinding
     reliability_binding: ReliabilityBinding
     sample_size: int = Field(ge=1)
@@ -210,6 +221,7 @@ class EvaluationResult(StrictModel):
 __all__ = [
     "DEFAULT_SMALL_SAMPLE_THRESHOLD",
     "EVALUATION_SCHEMA_VERSION",
+    "METRIC_SEMANTICS_VERSION",
     "EndStateClassification",
     "EntityMetrics",
     "EvaluationConfig",

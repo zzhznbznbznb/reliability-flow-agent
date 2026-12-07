@@ -5,9 +5,8 @@ import test from "node:test";
 import {
   BLOCK_HEADER,
   BLOCK_PADDING,
-  autoLayoutSpec,
-  ensurePositions,
-  flowPositionToSpec,
+  buildFixedLayout,
+  createSubprocessNode,
   normalizeSpec,
   toFlowEdges,
   toFlowNodes,
@@ -74,8 +73,8 @@ test("collapsed block exposes internal preview nodes but not child flow nodes", 
 });
 
 test("expanded block renders real child nodes with parentId and relative positions", () => {
-  const laidOut = autoLayoutSpec(caseSpec);
   const expanded = { n_storage: true, n_duty: false };
+  const laidOut = buildFixedLayout(caseSpec, expanded);
   const flowNodes = toFlowNodes(laidOut, null, expanded, null);
   const byId = new Map(flowNodes.map((node) => [node.id, node]));
   const child = byId.get("s_inspect");
@@ -119,8 +118,11 @@ test("expand and collapse do not mutate the Process IR", () => {
   assert.equal(JSON.stringify(caseSpec), before);
 });
 
-test("recursive auto layout positions all nested nodes", () => {
-  const laidOut = autoLayoutSpec(caseSpec);
+test("fixed layout arranges every scope top-to-bottom without mutating the IR", () => {
+  const before = JSON.stringify(caseSpec);
+  const expanded = { n_storage: true, n_duty: true };
+  const laidOut = buildFixedLayout(caseSpec, expanded);
+  assert.equal(JSON.stringify(caseSpec), before);
   for (const { node } of allNodes(laidOut)) {
     assert.ok(node.position);
     assert.equal(Number.isFinite(node.position.x), true);
@@ -128,30 +130,9 @@ test("recursive auto layout positions all nested nodes", () => {
   }
   const storage = laidOut.nodes.find((node) => node.id === "n_storage");
   const store = storage.subflow.nodes.find((node) => node.id === "s_store");
-  assert.ok(store.position.x >= 0);
+  const inspect = storage.subflow.nodes.find((node) => node.id === "s_inspect");
   assert.ok(store.position.y >= 0);
-});
-
-test("ensurePositions lays out a nested spec missing positions", () => {
-  const stripped = JSON.parse(JSON.stringify(caseSpec));
-  const clear = (scope) => {
-    for (const node of scope.nodes) {
-      node.position = null;
-      if (node.subflow) clear(node.subflow);
-    }
-  };
-  clear(stripped);
-  const laidOut = ensurePositions(stripped);
-  assert.ok(laidOut.nodes.every((node) => node.position));
-});
-
-test("flow position conversion removes block header and padding", () => {
-  const specPos = flowPositionToSpec(
-    { x: 100 + BLOCK_PADDING, y: 200 + BLOCK_HEADER + BLOCK_PADDING },
-    "n_storage",
-  );
-  assert.deepEqual(specPos, { x: 100, y: 200 });
-  assert.deepEqual(flowPositionToSpec({ x: 10, y: 20 }, null), { x: 10, y: 20 });
+  assert.ok(inspect.position.y > store.position.y);
 });
 
 const parentRepairSpec = normalizeSpec(
@@ -167,7 +148,8 @@ const parentRepairSpec = normalizeSpec(
 );
 
 test("parent-repair flow renders two expandable subprocesses with real children", () => {
-  const laidOut = autoLayoutSpec(parentRepairSpec);
+  const expandedBlocks = { n_storage_phase: true, n_duty_phase: true };
+  const laidOut = buildFixedLayout(parentRepairSpec, expandedBlocks);
   const collapsed = toFlowNodes(laidOut, null, {}, null);
   const collapsedIds = collapsed.map((node) => node.id);
   assert.ok(collapsedIds.includes("n_storage_phase"));
@@ -223,4 +205,19 @@ test("parent-repair flow renders two expandable subprocesses with real children"
   ]) {
     assert.ok(edgeIds.includes(edgeId), `missing edge ${edgeId}`);
   }
+});
+
+test("subflow total duration survives normalization and defaults to null", () => {
+  const withTotal = structuredClone(caseSpec);
+  withTotal.nodes.find((node) => node.id === "n_storage").subflow.total_duration =
+    30;
+  const normalized = normalizeSpec(withTotal);
+  const storage = normalized.nodes.find((node) => node.id === "n_storage");
+  assert.equal(storage.subflow.total_duration, 30);
+  assert.equal(
+    storage.subflow.nodes.find((node) => node.id === "s_store").duration,
+    30,
+  );
+  const created = createSubprocessNode(caseSpec, [], { x: 0, y: 0 }, "新子流程");
+  assert.equal(created.subflow.total_duration, null);
 });

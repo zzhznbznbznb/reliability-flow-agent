@@ -11,6 +11,7 @@ from typing import Any, Iterable
 from app.domain.process_ir import ProcessDocument, StatusDefinition
 from app.domain.reliability_ir import ReliabilityDocument
 from app.evaluation.models import (
+    METRIC_SEMANTICS_VERSION,
     EntityMetrics,
     EvaluationConfig,
     EvaluationResult,
@@ -61,10 +62,15 @@ def _first_stage_task_id(node) -> str | None:
 
 _LIMITATIONS = [
     "单次仿真经验指标，不提供统计置信区间。",
-    "阶段节点按图片算法逐时间步抽取并与累计可靠度 R(t)=exp(-λt) 比较；"
-    "该口径的逐步存活概率是各步 R(t) 的乘积，与单次 exp(-λT) 不完全相同。",
+    "阶段节点按 p_k=1-exp(-λ×elapsed_time) 逐时间步抽取；"
+    "单次阶段访问的生存概率是各步 R(t) 的乘积，与单次 exp(-λT) 不同。",
+    "阶段节点的设备理论生存概率按该设备实际经历的阶段访问序列相乘；"
+    "访问序列本身受故障结果影响，因此不是前瞻性的系统可靠度。",
+    "阶段节点的联合理论无故障概率未输出，因为实际访问序列依赖故障结果，"
+    "无法给出单一且可解释的联合概率。",
     "普通活动节点不配置故障率，只按持续时间执行。",
     "不同节点的理论可靠度不会被合并为系统整体理论可靠度。",
+    "仿真结束可用性按 simulation_end 时刻快照计算，不要求设备到达流程 end。",
     "维修周期依赖事件顺序重建，当前 Runtime 没有唯一维修周期 ID。",
 ]
 
@@ -269,13 +275,106 @@ def _reconstruct_actual_elapsed(
 def _classify_end_state(
     entity: EntitySimulationResult,
     status_map: dict[str, StatusDefinition],
+    ongoing_scopes: set[str] | None = None,
 ) -> str:
     if entity.currently_failed:
         return "bad"
+    if (
+        ongoing_scopes
+        and not entity.completed
+        and not entity.stopped
+        and ongoing_scopes.intersection(entity.scope_path)
+    ):
+        return "ongoing"
     status = entity.current_status
     if status is None or status not in status_map:
         return "unknown"
     return "good" if status_map[status].counts_as_available else "bad"
+
+
+def _infer_step(samples: list[ReliabilitySample]) -> float:
+    cumulative = [
+        float(sample.cumulative_exposure)
+        for sample in samples
+        if sample.cumulative_exposure is not None
+    ]
+    differences = [
+        right - left
+        for left, right in zip(cumulative, cumulative[1:])
+        if right > left
+    ]
+    if differences:
+        first = differences[0]
+        if all(math.isclose(item, first, rel_tol=1e-9) for item in differences):
+            return first
+    positive = [value for value in cumulative if value > 0]
+    return min(positive) if positive else 1.0
+
+
+def _group_stage_visits(
+    samples: list[ReliabilitySample],
+) -> list[list[ReliabilitySample]]:
+    visits: list[list[ReliabilitySample]] = []
+    current: list[ReliabilitySample] = []
+    previous_cumulative: float | None = None
+    for sample in samples:
+        cumulative = sample.cumulative_exposure
+        starts_new_visit = False
+        if current:
+            if sample.step_index is not None and sample.step_index == 1:
+                starts_new_visit = True
+            elif (
+                previous_cumulative is not None
+                and cumulative is not None
+                and cumulative <= previous_cumulative
+            ):
+                starts_new_visit = True
+        if starts_new_visit:
+            visits.append(current)
+            current = []
+        current.append(sample)
+        previous_cumulative = cumulative
+    if current:
+        visits.append(current)
+    return visits
+
+
+def _stage_duration_survival(
+    lam: float,
+    duration: float | None,
+    step: float,
+) -> float:
+    if lam <= 0:
+        return 1.0
+    if duration is None or duration <= 0:
+        return 1.0
+    step_value = step if step > 0 else 1.0
+    steps = max(1, math.ceil(duration / step_value - 1e-12))
+    elapsed_sum = sum(
+        min(index * step_value, duration) for index in range(1, steps + 1)
+    )
+    return math.exp(-lam * elapsed_sum)
+
+
+def _stage_visit_survival(
+    samples: list[ReliabilitySample],
+    lam: float,
+    planned_duration: float | None,
+    step: float,
+) -> float:
+    if lam <= 0:
+        return 1.0
+    cumulative_values = [
+        float(sample.cumulative_exposure)
+        for sample in samples
+        if sample.cumulative_exposure is not None
+    ]
+    if cumulative_values:
+        return math.exp(-lam * sum(cumulative_values))
+    duration = planned_duration
+    if duration is None or duration <= 0:
+        duration = sum(float(sample.exposure_time) for sample in samples)
+    return _stage_duration_survival(lam, duration, step)
 
 
 def _repair_activity(
@@ -423,6 +522,15 @@ def evaluate_simulation(
             },
         )
 
+    for simulation_warning in result.warnings:
+        warn(
+            simulation_warning.code,
+            "system",
+            simulation_warning.message,
+            node_id=simulation_warning.node_id,
+            details={"source": "simulation"},
+        )
+
     entities = sorted(result.entities, key=lambda item: item.entity_id)
     entity_ids = {entity.entity_id for entity in entities}
     n_total = result.entity_count
@@ -438,6 +546,12 @@ def evaluate_simulation(
         )
 
     status_map = {status.id: status for status in process.status_catalog}
+    ongoing_scopes = {
+        node_id
+        for node_id, node in process_node_map.items()
+        if node.type == "subprocess"
+        and ("值班" in node.name or "duty" in node.id.lower())
+    }
     subprocess_ids = {
         node_id
         for node_id, node in process_node_map.items()
@@ -465,7 +579,9 @@ def evaluate_simulation(
             )
 
     classifications = {
-        entity.entity_id: _classify_end_state(entity, status_map)
+        entity.entity_id: _classify_end_state(
+            entity, status_map, ongoing_scopes
+        )
         for entity in entities
     }
     good_count = sum(1 for value in classifications.values() if value == "good")
@@ -473,12 +589,17 @@ def evaluate_simulation(
     unknown_count = sum(
         1 for value in classifications.values() if value == "unknown"
     )
-    availability_evaluable = unknown_count == 0
+    ongoing_count = sum(
+        1 for value in classifications.values() if value == "ongoing"
+    )
     if unknown_count:
         warn(
             "unknown_end_state",
             "system",
-            f"存在 {unknown_count} 台设备结束时状态无法判定。",
+            (
+                f"存在 {unknown_count} 台设备未到达流程结束或缺少状态目录映射，"
+                "流程结束状态无法判定；该诊断不影响仿真结束可用性。"
+            ),
             details={
                 "unknown_end_count": unknown_count,
                 "entity_ids": [
@@ -487,13 +608,6 @@ def evaluate_simulation(
                     if value == "unknown"
                 ],
             },
-        )
-    if not availability_evaluable:
-        warn(
-            "availability_unevaluable",
-            "system",
-            "存在 unknown 结束状态，正式结束时完好率不可评价。",
-            details={"unknown_end_count": unknown_count},
         )
 
     status_distribution: dict[str, int] = {}
@@ -547,6 +661,27 @@ def evaluate_simulation(
             },
         )
 
+    # End availability uses confirmed faults, not the raw currently_failed
+    # flag.  A fault that has never been detected remains in reliability
+    # history but is treated as unconfirmed at the cutoff.
+    confirmed_failure_ids = {
+        entity.entity_id
+        for entity in entities
+        if any(
+            record.detected and not record.repaired
+            for record in entity.failure_records
+        )
+    }
+    end_failed_ids = confirmed_failure_ids
+    end_repairing_ids = set(active_repairs) & confirmed_failure_ids
+    end_unavailable_ids = end_failed_ids | end_repairing_ids
+    end_available_count = n_total - len(end_unavailable_ids)
+    end_unavailable_count = len(end_unavailable_ids)
+    end_availability = (
+        end_available_count / n_total if n_total > 0 else None
+    )
+    availability_evaluable = n_total > 0
+
     is_small_sample = n_total < config.small_sample_threshold
     if is_small_sample:
         warn(
@@ -590,10 +725,15 @@ def evaluate_simulation(
         good_end_count=good_count,
         bad_end_count=bad_count,
         unknown_end_count=unknown_count,
+        ongoing_end_count=ongoing_count,
+        ongoing_end_fraction=ongoing_count / n_total,
         availability_evaluable=availability_evaluable,
-        end_availability=(
-            good_count / n_total if availability_evaluable else None
-        ),
+        end_availability=end_availability,
+        end_available_count=end_available_count,
+        end_unavailable_count=end_unavailable_count,
+        end_failed_count=len(end_failed_ids),
+        end_repairing_count=len(end_repairing_ids),
+        end_availability_basis="simulation_end_snapshot",
         observed_good_end_fraction=good_count / n_total,
         total_failure_count=sample_failure_count,
         runtime_failure_counter_total=runtime_failure_counter_total,
@@ -719,8 +859,7 @@ def evaluate_simulation(
         exposure_by_entity: dict[str, float] = {}
         sample_count_by_entity: dict[str, int] = {}
         failure_by_entity: dict[str, int] = {}
-        stepwise_product_by_entity: dict[str, float] = {}
-        stepwise_product = 1.0
+        samples_by_entity: dict[str, list[ReliabilitySample]] = {}
         for sample in samples:
             exposure_by_entity[sample.entity_id] = (
                 exposure_by_entity.get(sample.entity_id, 0.0)
@@ -733,12 +872,7 @@ def evaluate_simulation(
                 failure_by_entity.get(sample.entity_id, 0)
                 + (1 if sample.failure_occurred else 0)
             )
-            if sample.sampling_mode == "stepwise":
-                stepwise_product *= sample.reliability_probability
-                stepwise_product_by_entity[sample.entity_id] = (
-                    stepwise_product_by_entity.get(sample.entity_id, 1.0)
-                    * sample.reliability_probability
-                )
+            samples_by_entity.setdefault(sample.entity_id, []).append(sample)
 
         total_exposure = sum(exposure_by_entity.values())
         unique_exposed = sum(
@@ -750,6 +884,60 @@ def evaluate_simulation(
         )
         failure_count = sum(failure_by_entity.values())
         sample_count = len(samples)
+        stage_visit_survival_by_entity: dict[str, list[float]] = {}
+        if module_type == "stage":
+            step = float(result.reliability_step_effective or 0.0)
+            if step <= 0:
+                step = _infer_step(samples)
+            stage_visit_durations_by_entity: dict[
+                str, list[tuple[float | None, float]]
+            ] = {}
+            for event in result.events:
+                if (
+                    event.event_type != "stage_sampling"
+                    or event.node_id != config_item.node_id
+                ):
+                    continue
+                event_data = event.data or {}
+                duration = event_data.get("duration")
+                event_step = event_data.get("step")
+                stage_visit_durations_by_entity.setdefault(
+                    event.entity_id, []
+                ).append(
+                    (
+                        float(duration) if _finite(duration) else None,
+                        float(event_step) if _finite(event_step) else step,
+                    )
+                )
+            stage_entity_ids = set(samples_by_entity) | set(
+                stage_visit_durations_by_entity
+            )
+            for entity_id in stage_entity_ids:
+                visits = _group_stage_visits(
+                    samples_by_entity.get(entity_id, [])
+                )
+                if visits:
+                    stage_visit_survival_by_entity[entity_id] = [
+                        _stage_visit_survival(
+                            visit, lam, planned_duration, step
+                        )
+                        for visit in visits
+                    ]
+                    continue
+                visit_durations = stage_visit_durations_by_entity.get(
+                    entity_id
+                )
+                if visit_durations:
+                    stage_visit_survival_by_entity[entity_id] = [
+                        _stage_duration_survival(
+                            lam,
+                            duration
+                            if duration is not None
+                            else planned_duration,
+                            visit_step,
+                        )
+                        for duration, visit_step in visit_durations
+                    ]
 
         actual_incomplete_entities: list[str] = []
         for entity in entities:
@@ -807,16 +995,22 @@ def evaluate_simulation(
                 if actual_complete_entity
                 else None
             )
-            theoretical = (
-                math.exp(-lam * exposure)
-                if theoretical_evaluable
-                else None
-            )
-            if (
-                theoretical is not None
-                and exposure > 0
-                and theoretical_evaluable
-            ):
+            if module_type == "stage":
+                visit_survivals = stage_visit_survival_by_entity.get(
+                    entity.entity_id, []
+                )
+                theoretical = (
+                    math.prod(visit_survivals)
+                    if visit_survivals and theoretical_evaluable
+                    else None
+                )
+            else:
+                theoretical = (
+                    math.exp(-lam * exposure)
+                    if theoretical_evaluable
+                    else None
+                )
+            if theoretical is not None and theoretical_evaluable:
                 theoretical_values.append(theoretical)
             per_entity = PerEntityNodeMetrics(
                 entity_id=entity.entity_id,
@@ -839,9 +1033,7 @@ def evaluate_simulation(
             else None
         )
         if module_type == "stage":
-            joint_probability = (
-                stepwise_product if theoretical_evaluable else None
-            )
+            joint_probability = None
         else:
             joint_probability = (
                 math.exp(-lam * total_exposure)
@@ -962,6 +1154,14 @@ def evaluate_simulation(
             final_node_id=entity.final_node_id,
             final_status=entity.current_status,
             end_state_classification=classifications[entity.entity_id],
+            end_available=entity.entity_id not in end_unavailable_ids,
+            end_unavailable_reason=(
+                "repairing"
+                if entity.entity_id in end_repairing_ids
+                else "failed"
+                if entity.entity_id in end_failed_ids
+                else None
+            ),
             failure_count=entity.failure_count,
             repair_count=entity.repair_count,
             ever_failed=entity.ever_failed,
@@ -990,16 +1190,12 @@ def evaluate_simulation(
         _target_result(
             "end_availability",
             target_config.end_availability_min is not None,
-            (
-                overall.end_availability
-                if availability_evaluable
-                else None
-            ),
+            overall.end_availability,
             target_config.end_availability_min,
             unevaluable_reason=(
                 None
-                if availability_evaluable
-                else "存在 unknown 结束状态，正式结束完好率不可评价。"
+                if overall.end_availability is not None
+                else "仿真结束快照可用性不可评价。"
             ),
         ),
         _target_result(
@@ -1016,6 +1212,7 @@ def evaluate_simulation(
     ]
 
     return EvaluationResult(
+        metric_semantics_version=METRIC_SEMANTICS_VERSION,
         process_binding=ProcessBinding(
             process_id=process.process_id,
             version=process.version,

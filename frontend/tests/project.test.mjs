@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -28,6 +29,15 @@ test("empty project reports every missing field", () => {
     "目标值（装备使用可靠度或战备完好度至少一个）",
     "导弹总数量",
   ]);
+});
+
+test("automatic optimization no longer requires a simulation total time", () => {
+  const result = validateProject({
+    ...validProject,
+    simulation_total_time: "",
+  });
+  assert.equal(result.valid, true);
+  assert.equal(result.values.simulation_total_time, null);
 });
 
 test("one evaluation target is sufficient", () => {
@@ -90,8 +100,8 @@ test("missile count must be a positive integer", () => {
   }
 });
 
-test("simulation total time must be a positive number", () => {
-  for (const value of ["", "0", "-1", "abc", "Infinity"]) {
+test("optional manual simulation total time must still be positive when set", () => {
+  for (const value of ["0", "-1", "abc", "Infinity"]) {
     const result = validateProject({
       ...validProject,
       simulation_total_time: value,
@@ -126,4 +136,66 @@ test("lambda units follow the simulation unit", () => {
   assert.equal(lambdaUnitFor("day"), "per_day");
   assert.equal(lambdaUnitFor("month"), "per_month");
   assert.equal(lambdaUnitFor("year"), "per_year");
+});
+
+const agentPanelSource = readFileSync(
+  new URL("../src/components/AgentPanel.jsx", import.meta.url),
+  "utf8",
+);
+
+test("agent template uses everyday language instead of an eight-part spec", () => {
+  assert.match(agentPanelSource, /请用日常语言描述你希望建立的业务流程/);
+  assert.match(agentPanelSource, /按照实际发生的顺序/);
+  assert.match(agentPanelSource, /不需要使用专业的流程建模术语/);
+  assert.match(agentPanelSource, /不要自行编造故障率、检测率、概率/);
+  for (const marker of [
+    "1. 流程目标：",
+    "2. 开始：",
+    "4. 判断分支（如有）：",
+    "5. 循环（如有）：",
+    "6. 子流程（如有）：",
+    "7. 结束：",
+    "8. 未确定信息：",
+    "请按下面结构描述流程",
+  ]) {
+    assert.equal(agentPanelSource.includes(marker), false, marker);
+  }
+});
+
+test("using the template only fills the input and keeps replacement confirmation", () => {
+  assert.match(agentPanelSource, /window\.confirm\(/);
+  assert.match(agentPanelSource, /setInput\(FLOW_REQUIREMENT_TEMPLATE\)/);
+  const start = agentPanelSource.indexOf("const insertTemplate =");
+  const end = agentPanelSource.indexOf("\n  };", start);
+  assert.ok(start > 0 && end > start);
+  const insertTemplateBody = agentPanelSource.slice(start, end);
+  assert.doesNotMatch(insertTemplateBody, /onSend|submit\(/);
+  assert.match(insertTemplateBody, /window\.requestAnimationFrame/);
+});
+
+const simulationPanelSource = readFileSync(
+  new URL("../src/components/SimulationPanel.jsx", import.meta.url),
+  "utf8",
+);
+
+test("simulation panel keeps only iteration and seed configuration", () => {
+  assert.match(simulationPanelSource, /id="sim-max-iterations"/);
+  assert.match(simulationPanelSource, /id="sim-seed"/);
+  for (const removedId of [
+    "sim-start",
+    "sim-policy",
+    "sim-sampling",
+    "sim-reliability-step",
+    "sim-reliability-step-unit",
+  ]) {
+    assert.equal(
+      simulationPanelSource.includes(`id="${removedId}"`),
+      false,
+      removedId,
+    );
+  }
+  assert.equal(
+    simulationPanelSource.includes("新配置默认步长"),
+    false,
+  );
 });

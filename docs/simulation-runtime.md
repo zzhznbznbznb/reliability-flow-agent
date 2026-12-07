@@ -108,11 +108,33 @@ U >= R(Δt) 视为故障
 
 ### 公共语义
 
-- λ 单位为每自然日，Δt 单位为自然日。
+- λ 的数值由 `lambda_unit` 解释，运行前必须与 `simulation_unit` 一致；
+  Δt 使用 `simulation_unit`。
 - 不参与节点不抽样。
 - 每次抽样记录 entity_id、node_id、lambda、exposure_time、
   reliability_probability、random_value、failure_occurred、partial、
   failure_time。
+
+### 时间单位与步长契约
+
+- **仿真时间单位** `simulation_unit` 描述整个仿真的时间轴。
+- **可靠性判断步长**由 `reliability_step` + `reliability_step_unit` 描述，
+  是独立的抽样颗粒度概念，不随 `simulation_unit` 自动变化。
+- 新配置默认 `reliability_step=1`、`reliability_step_unit="day"`，即无论项目
+  使用 year、month 还是 day，默认每个仿真日判断一次。
+- 运行时先按固定换算约定把步长换算到 `simulation_unit`，再用于阶段逐步抽样：
+  - `1 day` → year：`1/365 year`
+  - `1 day` → month：`1/30 month`
+  - `1 day` → day：`1 day`
+- 固定换算约定：`1 day = 24 hour`，`1 month = 30 day`，`1 year = 365 day`。
+  不使用日历月份、闰年或变长月份。
+- 旧实验或旧配置缺少步长追溯字段时，按原 `simulation_unit` 解释，并在
+  `SimulationResult` 中记录
+  `reliability_step_unit_source="legacy_simulation_unit"`，同时产生 warning。
+  如新配置需要显式请求旧语义，可将 `reliability_step_unit` 设为 `null`。
+  不得把历史年制 `reliability_step=1.0` 静默解释为 1 天。
+- 阶段抽样仍保留 stepwise 算法：每步使用累计 `R(t)` 判断。因此即使在同一
+  单位下，改变有效步长也可能改变故障结果，这是该算法的特性。
 
 ### 部分暴露
 
@@ -189,7 +211,8 @@ seed = int(SHA-256("rfa-sim/1|<base_seed>|<entity_id>|<stream>")[:16])
 - 维修任务完成时清零该阶段暴露时间；
 - 子流程设置 `total_duration` 时，达到总时长后按正常流程退出；
   若正在维修，则等待维修完成后退出；
-- 处于开放的值班子流程中允许仿真结束时仍未完成。
+- 处于开放的值班子流程中允许仿真结束时仍未完成，评价时归类为
+  `ongoing`，不归类为 `unknown`。
 
 ## 8. 安全上限
 

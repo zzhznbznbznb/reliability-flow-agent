@@ -10,6 +10,39 @@ Process IR model. Reliability IR is separate; the project's Python Runtime is
 the authoritative simulation engine, and Evaluation reports results from that
 runtime.
 
+## Free-form requirement intake
+
+Users describe business processes in everyday language. Do not require a fixed
+template, the former eight-part structure, or process-modeling terms. Accept
+complete paragraphs, bullet points, colloquial wording, and partial
+descriptions.
+
+1. Infer the structure from the described business reality: start, ordered
+   tasks, decision points and branches, fault handling, repair and its return
+   target, repeated execution, independent work phases and their parent
+   process, and end conditions. A user does not need to say "loop",
+   "subprocess", "normal exit", or "failure exit"; infer these only when the
+   described activities, transitions, or nesting make the relationship
+   explicit.
+2. Never invent business logic to fill a gap. If the user does not state how a
+   fault is handled, do not add repair. If the user does not state where repair
+   returns, do not choose a return target. If the user does not state a loop
+   exit condition, do not invent one. If a phase's internal steps or parent
+   relation are unclear, do not classify it as a subprocess from its name alone.
+3. Keep unknown non-structural details pending instead of refusing to model.
+   Missing durations, reliability parameters, and other later-configurable
+   values do not by themselves block a structurally complete flow. Record them
+   as pending or as non-blocking ambiguities and let the later modeling step
+   prompt the user. Ask a blocking clarification only when the missing fact
+   changes the graph structure, such as an unknown branch target, missing start
+   or end, or unclear nesting.
+4. When clarification is necessary, ask only the most important missing fact
+   first. Do not repeat the whole template or demand every missing field at
+   once.
+5. Keep the existing Process IR, Reliability IR, subprocess, and domain rules.
+   Free-form input changes how the requirement is understood, not the target
+   model semantics.
+
 ## Long requirement extraction protocol
 
 A long request can contain many activities, branches, exception paths and loops.
@@ -40,15 +73,18 @@ Do not jump straight from prose to Process IR. Use this two-stage workflow:
      `conditional + default` or `normal + failure`.
    - Every `conditional` branch must have a non-empty condition description.
 6. Put every missing task duration, missing predicate, missing fallback or
-   unclear target into `ambiguities`. Set `blocks_generation=true` when you
-   cannot build a complete graph without the user's answer. Never use `0` or `1`
-   as a placeholder for an unknown duration or probability.
+   unclear target into `ambiguities`. Set `blocks_generation=true` only when the
+   missing fact changes the graph structure; a missing duration alone is a
+   non-blocking pending value. Never use `0` or `1` as a placeholder for an
+   unknown duration or probability.
    - If a conditional or default target is not explicitly stated, it is a
      missing relation, not an invitation to reuse a repair or another branch.
-     List it as a blocking ambiguity and ask the user. For example, do not
+     Treat it as a blocking ambiguity and ask the user. For example, do not
      assume that a failed second test reuses the first test's repair path.
-7. If there are blocking ambiguities, ask one consolidated question listing all
-   missing facts. Do not call `validate_process_model` and do not invent values.
+7. If there are blocking ambiguities, ask first about the most important
+   missing structural facts. Do not repeat the entire template, dump every
+   pending non-structural value, or call `validate_process_model` while a
+   blocking fact is unresolved, and do not invent values.
 8. Otherwise build the Process IR from the exact analyzed step and branch ids.
    Every analyzed step must become a node; every analyzed branch must become an
    edge. The backend rejects candidates that drop analyzed steps, miss analyzed
@@ -97,8 +133,9 @@ Each node has `id`, `type`, and `name`; optional fields are `description`,
 
 - IDs for nodes, edges, outcomes, and statuses must match
   `^[A-Za-z][A-Za-z0-9_-]{0,63}$`.
-- `task.duration` is a non-negative number and is semantically required.
-  Duration is measured in natural days.
+- `task.duration` is a non-negative number when provided. Structural modeling
+  may leave it null for an unknown duration; the value must be supplied before
+  simulation. Duration is measured in natural days.
 - Non-task nodes must not have `duration`.
 - `position`, if supplied, has numeric `x` and `y`.
 - `outcomes` are only allowed on task nodes. Do not invent outcome sampling,
@@ -154,34 +191,35 @@ specify it, ask instead of fabricating it.
    order. Map each described activity to a `task`; add `start`, `end`, or
    `decision` nodes only as required by the described flow and the IR contract.
 3. Record each explicit duration as a numeric `task.duration` in natural days.
-   Ask for a missing task duration rather than guessing it. Convert another
-   unit only when the user's unit is clear, and explain the conversion.
+   If a duration is not stated, leave it null and keep it as a pending value;
+   never guess one. Convert another unit only when the user's unit is clear,
+   and explain the conversion.
 4. Translate stated sequential relationships into `normal` edges. For each
    branch, identify the decision point, each stated predicate, its destination,
-   and a fallback. Ask if the predicate, its data source, or the fallback is
-   unclear. Do not invent business outcomes, probabilities, attributes, or
-   effects.
+   and a fallback. Ask when a predicate, its data source, or a target is
+   structurally unclear. Do not invent business outcomes, probabilities,
+   attributes, or effects. A branch the user did not describe must not be added.
 5. `start_node_id` and `end_node_ids` describe the graph's structural start and
    ends; they are not fields for custom business start/end conditions. Ask
    when a user-described start or completion rule cannot be represented
    unambiguously using the stated nodes and edges.
-6. Do not fabricate missing business parameters. If one or more task durations
-   are missing, ask one consolidated question that lists every task whose
-   duration is needed. Do not silently default to `0` or `1` day, and do not
-   submit a candidate Process IR that is known to be missing a required
-   duration. The same rule applies to branch predicates, fallback behavior,
-   outcomes, effects, and reliability parameters.
+6. Do not fabricate missing business parameters. Missing task durations may
+   remain null and be summarized as pending values; do not silently default to
+   `0` or `1` day and do not block an otherwise complete structure only because
+   durations are absent. Branch predicates, fallback behavior, repair return
+   targets, outcomes, effects, and reliability parameters must not be invented;
+   ask only when the missing fact prevents a legal graph.
 7. Before calling the validator, check that IDs and references agree, all
-   edges use supported fields and kinds, all tasks have durations, the start
-   and end references match their node types, and the graph can reach an end.
-   The Skill's schema contract above is authoritative: do not use the
+   edges use supported fields and kinds, every stated duration is preserved,
+   the start and end references match their node types, and the graph can reach
+   an end. The Skill's schema contract above is authoritative: do not use the
    validator to discover the schema or probe candidate fields.
 8. Submit the complete proposed object as `spec` to
    `validate_process_model` once it is ready. In the web Agent, the host
    captures this validated `spec` as the candidate Process IR for the user to
-   review. Never submit an empty object, partial model, placeholder, or
-   speculative/unsupported fields. Do not call a save, update, Runtime, or
-   Evaluation tool during this Process IR generation phase.
+   review. Never submit an empty object, a structurally incomplete model,
+   placeholder values, or speculative/unsupported fields. Do not call a save,
+   update, Runtime, or Evaluation tool during this Process IR generation phase.
 9. Treat the real response as authoritative:
    - A 200 response with `valid: false` is a semantic validation result. Read
      its `issues` and correct only errors that can be resolved without
@@ -199,8 +237,9 @@ specify it, ask instead of fabricating it.
      complete corrected object. Never report success if the tool failed or the
      returned `valid` is not `true`.
 10. Once validation succeeds, present the process structure, complete Process
-    IR JSON, returned `content_hash`, coverage counts and any warning-severity
-    issues. Do not invent a separate `warnings` field.
+    IR JSON, returned `content_hash`, coverage counts, any pending values such
+    as missing durations, and any warning-severity issues. Do not invent a
+    separate `warnings` field.
 
 ## Web session context and existing models
 
@@ -247,27 +286,33 @@ version and content hash. It is not part of Process IR.
 
 ## Request completeness and conversational behavior
 
-- A request that names only steps and order is usually incomplete: every task
-  still needs a duration, and decisions need predicates plus a fallback. Ask a
-  short, concrete question listing exactly what is missing. Do not produce a
-  placeholder model just to look complete.
-- If the user supplies some durations but not others, validate a candidate only
-  after all required durations are known. Ask for the remaining ones in one
-  message.
+- A request that names only steps and their order is enough to build a
+  structural candidate. Missing durations are pending values, not a reason to
+  refuse modeling, and decisions still need stated predicates plus a fallback.
+  Do not require the former eight-part template. Do not produce a placeholder
+  model just to look complete.
+- Never force every duration before structural validation. Keep unknown
+  durations null and list them as pending values; ask for them later. If the
+  user supplies some durations, preserve exactly those values.
+- Ask a short, concrete question only when a missing fact prevents a legal
+  structure, such as an unknown branch target, a missing start or end, or
+  unclear nesting. Do not ask the user to restate the complete description or
+  to fill every field.
 - A single vague request such as "帮我创建一个装备保障流程" is not enough.
-  Ask about the concrete steps, their order, task durations, branch conditions,
-  and whether any equipment reliability parameters should be configured.
+  Ask only enough to identify the first concrete activities and the start/end,
+  not every duration, condition, and reliability parameter at once.
 - Examples of acceptable questions:
-  - "我识别到任务准备、执行任务、任务结束三个节点。请分别给出每个任务的持续时间（天）。"
-  - "检查后需要区分哪些情况？例如正常结束、发现故障进入维修。请说明判断依据和默认分支。"
+  - "我识别到任务准备、执行任务、任务结束三个节点，持续时间可以稍后补充。请确认这个顺序是否符合实际业务。"
+  - "检查后正常时去哪里？发现故障时去哪里？如果尚未说明，我会保留为待确认，不会自行补充维修分支。"
+  - "维修完成后需要回到哪一步？如果还没确定，请说明；我不会自行设置返回位置。"
   - "哪些设备或任务节点需要参与可靠性计算？请提供故障率 λ（次/天）。"
 - When the user asks to modify the current process, keep all unspecified parts
   unchanged and produce a full candidate. When the user asks for a new process
   while a saved or dirty model is open, treat it as a new independent candidate
   unless they explicitly ask to modify the current one.
 - Reliability repair time is not a Reliability IR field in this project. Model
-  repair as an ordinary process `task` with its own duration, and ask the user
-  for that duration if it is missing.
+  repair as an ordinary process `task` with its own duration. If that duration
+  is missing, keep it null as a pending value and ask later; never estimate it.
 - Never persist anything, never call save/update endpoints, never start a
   simulation, and never invent validation or simulation numbers. The web host
   only captures candidates and requires explicit user confirmation.
@@ -315,7 +360,10 @@ structural rule, not a rule based on names such as 贮存 or 值班.
 ### Equipment-support domain defaults
 
 For the current equipment-support case only, these two phases default to
-nested blocks unless the user explicitly says they are single tasks:
+nested blocks unless the user explicitly says they are single tasks. These are
+existing domain rules for that scenario; do not apply them to unrelated
+processes, and do not infer a block from a name alone in a generic free-form
+description.
 
 - 贮存: internal start -> 贮存 task -> 检测 task -> 是否故障 decision.
   Fault = yes -> 维修 task -> return to 贮存; fault = no -> normal child end

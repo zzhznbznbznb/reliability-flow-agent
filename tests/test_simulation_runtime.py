@@ -1558,3 +1558,28 @@ def test_simulation_window_partial_exposure_uses_absolute_start() -> None:
     assert entity.node_enter_time == 4
     assert entity.node_elapsed_time == 0.5
     assert result.simulation_end == 4.5
+
+
+def test_event_exactly_at_simulation_end_is_not_processed() -> None:
+    process = document_from_spec()
+    reliability = non_participating_reliability(process)
+    result = _run(
+        process,
+        reliability,
+        SimulationConfig(entity_count=1, simulation_end=1, random_seed=203),
+    )
+    entity = result.entities[0]
+    assert result.simulation_end == 1
+    assert entity.completed is False
+    assert entity.final_node_id == "work"
+    assert entity.node_enter_time == 0
+    assert entity.node_elapsed_time == 1
+    assert not any(
+        event.event_type == "node_completed"
+        and event.node_id == "work"
+        and event.time == 1
+        for event in entity.history
+    )
+    assert all(
+        event.time < result.simulation_end for event in entity.history
+    )

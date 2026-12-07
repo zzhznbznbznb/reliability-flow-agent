@@ -113,6 +113,36 @@ export const api = {
   listExperiments: () => request("/api/experiments"),
   getExperiment: (resultId) =>
     request(`/api/experiments/${encodeURIComponent(resultId)}`),
+  getOptimizationParameters: (processId, version = null, simulationUnit = "day") =>
+    request(
+      `/api/processes/${encodeURIComponent(processId)}/optimization-parameters?simulation_unit=${encodeURIComponent(
+        simulationUnit,
+      )}${version ? `&version=${version}` : ""}`,
+    ),
+  startOptimization: (processId, payload) =>
+    request(`/api/processes/${encodeURIComponent(processId)}/optimizations`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listOptimizations: (processId = null, processVersion = null) => {
+    const params = new URLSearchParams();
+    if (processId) params.set("process_id", processId);
+    if (processVersion) params.set("process_version", String(processVersion));
+    const query = params.toString();
+    return request(`/api/optimizations${query ? `?${query}` : ""}`);
+  },
+  getOptimization: (jobId) =>
+    request(`/api/optimizations/${encodeURIComponent(jobId)}`),
+  cancelOptimization: (jobId) =>
+    request(`/api/optimizations/${encodeURIComponent(jobId)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  applyOptimization: (jobId, payload) =>
+    request(`/api/optimizations/${encodeURIComponent(jobId)}/apply`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   agentHealth: () => request("/api/agent/health"),
   createAgentSession: () =>
     request("/api/agent/sessions", {

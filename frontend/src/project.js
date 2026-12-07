@@ -51,15 +51,6 @@ export const PROJECT_FIELDS = [
     required: true,
   },
   {
-    key: "simulation_total_time",
-    label: "仿真总时间",
-    kind: "number",
-    required: true,
-    min: 0.000001,
-    step: 0.1,
-    placeholder: "必须大于 0",
-  },
-  {
     key: "missile_count",
     label: "导弹总数量",
     kind: "number",
@@ -77,7 +68,7 @@ export function emptyProject() {
     reliability_target: "",
     readiness_target: "",
     simulation_unit: "day",
-    simulation_total_time: "100",
+    simulation_total_time: "",
     missile_count: "",
   };
 }
@@ -156,11 +147,13 @@ export function validateProject(project) {
     missing.push("仿真单位");
   }
   const totalText = String(source.simulation_total_time ?? "").trim();
-  const totalTime = Number(totalText);
-  if (!totalText || !Number.isFinite(totalTime) || totalTime <= 0) {
+  const totalTime = totalText ? Number(totalText) : null;
+  if (
+    totalText &&
+    (!Number.isFinite(totalTime) || totalTime <= 0)
+  ) {
     fieldErrors.simulation_total_time =
-      "仿真总时间必须是大于 0 的合法数值";
-    missing.push("仿真总时间");
+      "手动仿真总时间必须是大于 0 的合法数值";
   }
   const missileText = String(source.missile_count ?? "").trim();
   const missileCount = Number(missileText);
