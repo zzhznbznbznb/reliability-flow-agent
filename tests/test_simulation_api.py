@@ -206,6 +206,56 @@ def test_simulation_api_accepts_start_and_duration_window(
     assert max(event["time"] for event in body["events"]) <= 10
 
 
+def test_simulation_api_exposes_reliability_step_contract(
+    client: TestClient,
+) -> None:
+    process = _create_process(client)
+    _save_reliability(client, process, _failure_nodes(lam=0.4))
+
+    defaulted = _simulate(client, process["process_id"])
+    assert defaulted.status_code == 200, defaulted.text
+    default_body = defaulted.json()
+    assert default_body["reliability_step"] == 1
+    assert default_body["reliability_step_unit"] == "day"
+    assert default_body["reliability_step_unit_source"] == "explicit"
+    assert default_body["reliability_step_effective"] == 1
+    assert default_body["warnings"] == []
+
+    explicit = _simulate(
+        client,
+        process["process_id"],
+        reliability_step=1,
+        reliability_step_unit="day",
+    )
+    assert explicit.status_code == 200, explicit.text
+    body = explicit.json()
+    assert body["reliability_step"] == 1
+    assert body["reliability_step_unit"] == "day"
+    assert body["reliability_step_unit_source"] == "explicit"
+    assert body["reliability_step_effective"] == 1
+    assert body["warnings"] == []
+
+    legacy = _simulate(
+        client,
+        process["process_id"],
+        reliability_step=2,
+        reliability_step_unit=None,
+    )
+    assert legacy.status_code == 200, legacy.text
+    legacy_body = legacy.json()
+    assert legacy_body["reliability_step"] == 2
+    assert legacy_body["reliability_step_unit"] == "day"
+    assert (
+        legacy_body["reliability_step_unit_source"]
+        == "legacy_simulation_unit"
+    )
+    assert legacy_body["reliability_step_effective"] == 2
+    assert any(
+        warning["code"] == "reliability_step_unit_legacy"
+        for warning in legacy_body["warnings"]
+    )
+
+
 def test_simulation_api_rejects_missing_or_conflicting_window(
     client: TestClient,
 ) -> None:

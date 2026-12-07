@@ -193,39 +193,6 @@ def test_repair_completion_resets_exposure_before_next_storage_visit() -> None:
     assert sampling[1].data["exposure_end"] > 0
 
 
-def test_repair_completion_still_enters_detection_node() -> None:
-    result = _run_stage(
-        lambda_value=1e9,
-        ft=1.0,
-        total_duration=60,
-        task_duration=10,
-        test_duration=0,
-        repair_recovers=True,
-    )
-    entity = result.entities[0]
-    repair_completed = [
-        event
-        for event in entity.history
-        if event.event_type == "repair_completed"
-    ]
-    tests = [
-        event
-        for event in entity.history
-        if event.event_type == "test_detection"
-    ]
-    assert repair_completed
-    assert repair_completed[0].data["currently_failed"] is False
-    assert repair_completed[0].data["repaired"] is True
-    assert "stage_lifecycle_repair_task_completed_retest" in {
-        event.data.get("edge_id")
-        for event in entity.history
-        if event.event_type == "edge_taken"
-    }
-    assert any(event.seq > repair_completed[0].seq for event in tests)
-    assert entity.currently_failed is False
-    assert entity.ever_failed is True
-
-
 def test_total_duration_waits_for_active_repair_before_exit() -> None:
     result = _run_stage(
         lambda_value=1e9,

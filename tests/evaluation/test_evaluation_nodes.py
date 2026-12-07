@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
+from app.domain.process_ir import ProcessSpec
 from app.evaluation.evaluator import evaluate_simulation
 from app.evaluation.models import EvaluationConfig
+from app.simulation.models import ReliabilitySample
 from tests.evaluation.helpers import (
     STATUS_CATALOG,
     completed_entity,
@@ -16,7 +20,12 @@ from tests.evaluation.helpers import (
     partial_entity,
     sample,
 )
-from tests.helpers import document_from_spec, reliability_document_from_process, spec_from
+from tests.helpers import (
+    document_from_spec,
+    equipment_reliability_nodes,
+    reliability_document_from_process,
+    spec_from,
+)
 
 
 def _node(evaluation, node_id: str = "work"):
@@ -345,7 +354,9 @@ def test_partial_exposure_failure_counts_once_without_double_elapsed() -> None:
     assert node.failure_count == 1
     assert evaluation.overall.total_failure_count == 1
     assert evaluation.overall.currently_failed_entity_count == 1
-    assert evaluation.overall.end_availability == 0.0
+    # The failure is partial and has not been detected; reliability still
+    # records it, but it is not treated as confirmed unavailability.
+    assert evaluation.overall.end_availability == 1.0
 
 
 def test_incomplete_actual_elapsed_is_null_and_not_replaced_by_exposure() -> None:
@@ -380,3 +391,154 @@ def test_incomplete_actual_elapsed_is_null_and_not_replaced_by_exposure() -> Non
     assert "actual_elapsed_incomplete" in {
         warning.code for warning in evaluation.warnings
     }
+
+
+def _stage_process_and_reliability(lam: float = 0.0015):
+    root = Path(__file__).resolve().parents[2]
+    spec = ProcessSpec.model_validate(
+        json.loads(
+            (root / "examples" / "equipment_support_reliability_flow.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    )
+    process = document_from_spec(spec)
+    reliability = reliability_document_from_process(
+        process,
+        equipment_reliability_nodes(
+            process, lambda1=lam, lambda2=0.0, detection_rate=1.0
+        ),
+    )
+    return process, reliability
+
+
+def _stepwise_stage_samples(
+    entity_id: str,
+    *,
+    lam: float,
+    steps: int,
+    partial: bool = False,
+    failure_at: int | None = None,
+):
+    samples = []
+    for index in range(1, steps + 1):
+        samples.append(
+            ReliabilitySample(
+                entity_id=entity_id,
+                node_id="n_storage",
+                time=float(index),
+                lambda_per_day=lam,
+                exposure_time=1.0,
+                reliability_probability=math.exp(-lam * index),
+                random_value=0.5,
+                failure_occurred=failure_at == index,
+                partial=partial,
+                failure_time=float(index) if failure_at == index else None,
+                scope_path=["n_storage"],
+                module_type="stage",
+                sampling_mode="stepwise",
+                stage_task_id="s_store",
+                host_node_id="n_storage",
+                cumulative_exposure=float(index),
+                step_index=index,
+            )
+        )
+        if failure_at == index:
+            break
+    return samples
+
+
+def _stage_entity(entity_id: str, *, visits: int, elapsed: float):
+    return entity(
+        entity_id,
+        final_node_id="n_storage",
+        status=None,
+        completed=False,
+        node_visits={"n_storage": visits, "s_store": visits},
+        node_enter_time=0.0,
+        node_elapsed_time=elapsed,
+    )
+
+
+def test_stage_theoretical_survival_uses_stepwise_visit_model() -> None:
+    process, reliability = _stage_process_and_reliability()
+    stage_entity = _stage_entity("e1", visits=1, elapsed=30.0)
+    samples = _stepwise_stage_samples("e1", lam=0.0015, steps=30)
+    evaluation = evaluate_simulation(
+        process,
+        reliability,
+        make_result(
+            process,
+            reliability,
+            [stage_entity],
+            samples,
+            simulation_end=30.0,
+        ),
+    )
+    node = _node(evaluation, "n_storage")
+    expected = math.exp(-0.0015 * (30 * 31 / 2))
+    assert math.isclose(
+        node.mean_entity_theoretical_reliability,
+        expected,
+        rel_tol=1e-12,
+    )
+    assert math.isclose(
+        node.per_entity_metrics[0].theoretical_reliability,
+        expected,
+        rel_tol=1e-12,
+    )
+    assert node.joint_theoretical_no_failure_probability is None
+    assert not math.isclose(expected, math.exp(-0.0015 * 30), rel_tol=1e-6)
+
+
+def test_stage_theoretical_survival_multiplies_all_visits() -> None:
+    process, reliability = _stage_process_and_reliability()
+    stage_entity = _stage_entity("e1", visits=2, elapsed=60.0)
+    samples = _stepwise_stage_samples(
+        "e1", lam=0.0015, steps=30
+    ) + _stepwise_stage_samples("e1", lam=0.0015, steps=30)
+    evaluation = evaluate_simulation(
+        process,
+        reliability,
+        make_result(
+            process,
+            reliability,
+            [stage_entity],
+            samples,
+            simulation_end=60.0,
+        ),
+    )
+    node = _node(evaluation, "n_storage")
+    visit_survival = math.exp(-0.0015 * (30 * 31 / 2))
+    assert math.isclose(
+        node.mean_entity_theoretical_reliability,
+        visit_survival**2,
+        rel_tol=1e-12,
+    )
+    assert node.visit_count == 2
+
+
+def test_partial_stage_visit_uses_observed_exposure() -> None:
+    process, reliability = _stage_process_and_reliability()
+    stage_entity = _stage_entity("e1", visits=1, elapsed=10.0)
+    samples = _stepwise_stage_samples(
+        "e1", lam=0.0015, steps=10, partial=True
+    )
+    evaluation = evaluate_simulation(
+        process,
+        reliability,
+        make_result(
+            process,
+            reliability,
+            [stage_entity],
+            samples,
+            simulation_end=10.0,
+        ),
+    )
+    node = _node(evaluation, "n_storage")
+    expected = math.exp(-0.0015 * (10 * 11 / 2))
+    assert math.isclose(
+        node.mean_entity_theoretical_reliability,
+        expected,
+        rel_tol=1e-12,
+    )

@@ -6,8 +6,14 @@ from app.evaluation.models import EvaluationResult, NodeMetrics
 
 _WARNING_EXPLANATIONS = {
     "small_sample": "设备样本量较小，经验指标存在统计不确定性，但指标本身未被修改。",
-    "unknown_end_state": "部分设备结束状态无法依据状态目录判定，不能算作完好。",
-    "availability_unevaluable": "由于存在未知结束状态，正式结束时完好率不可评价。",
+    "unknown_end_state": (
+        "部分设备未到达流程结束或缺少状态目录映射，流程结束状态无法判定；"
+        "该诊断不参与仿真结束可用性。"
+    ),
+    "availability_unevaluable": (
+        "历史版本的结束可用性曾因未知结束状态而不可评价；"
+        "新口径按 simulation_end 状态快照计算。"
+    ),
     "no_valid_exposure": "节点没有有效的正可靠性暴露时间，理论指标显示为 N/A。",
     "actual_elapsed_incomplete": "部分节点实际停留时间无法从事件历史完整还原，相关字段显示为 N/A。",
     "event_sequence_invalid": "事件顺序存在异常，部分实际停留时间无法可靠重建。",
@@ -23,6 +29,10 @@ _WARNING_EXPLANATIONS = {
     "reliability_unknown_node": "Reliability IR 引用了 Process IR 中不存在的节点。",
     "reliability_invalid_node_type": "可靠性模块类型与 Process IR 节点类型不匹配。",
     "reliability_lambda_unit_mismatch": "故障率单位与仿真单位不一致。",
+    "reliability_step_unit_legacy": (
+        "未显式声明可靠性抽样步长单位，按旧语义使用仿真单位；"
+        "新配置应显式声明步长单位。"
+    ),
     "reliability_missing_detection_rate": "测试模块缺少故障检测率 Ft。",
     "reliability_missing_stage_task": "阶段模块没有可抽样的内部活动节点。",
 }
@@ -50,23 +60,56 @@ def explain_overall(result: EvaluationResult) -> str:
         ),
     ]
     if overall.end_availability is None:
-        lines.append(
-            "正式结束时完好率 A_e = N/A，因为存在无法判定的结束状态；"
-            f"描述性 observed_good_end_fraction = {_percent(overall.observed_good_end_fraction)}，"
-            "它不能替代正式 A_e。"
-        )
+        lines.append("仿真结束可用性 A_e = N/A：缺少可用的 simulation_end 状态快照。")
     else:
+        available = (
+            overall.end_available_count
+            if overall.end_available_count is not None
+            else "N/A"
+        )
+        unavailable = (
+            overall.end_unavailable_count
+            if overall.end_unavailable_count is not None
+            else "N/A"
+        )
+        failed = (
+            overall.end_failed_count
+            if overall.end_failed_count is not None
+            else "N/A"
+        )
+        repairing = (
+            overall.end_repairing_count
+            if overall.end_repairing_count is not None
+            else "N/A"
+        )
         lines.append(
-            f"结束时完好率 A_e = {_percent(overall.end_availability)}，"
-            f"按结束时明确处于完好状态的设备数计算；"
-            f"good/bad/unknown = {overall.good_end_count}/"
-            f"{overall.bad_end_count}/{overall.unknown_end_count}。"
+            f"仿真结束可用性 A_e = {_percent(overall.end_availability)}，"
+            "按 simulation_end 时刻状态快照计算：已检测确认故障或维修中设备不可用，"
+            "未检测确认的实际故障不据此计为不可用；不要求设备到达流程 end。"
+        )
+        lines.append(
+            f"快照明细：可用 {available} 台，不可用 {unavailable} 台；"
+            f"已确认故障 {failed} 台，维修中 {repairing} 台。"
+            "维修中设备计入已确认故障集合时按 entity_id 去重，不重复计数。"
         )
     lines.append(
-        f"仿真结束时当前故障设备 {overall.currently_failed_entity_count} 台，"
+        f"流程结束/状态目录口径：good/bad/unknown/ongoing = "
+        f"{overall.good_end_count}/{overall.bad_end_count}/"
+        f"{overall.unknown_end_count}/{overall.ongoing_end_count}，"
+        f"observed_good_end_fraction = "
+        f"{_percent(overall.observed_good_end_fraction)}；"
+        "ongoing 表示仿真结束时仍在允许持续运行的开放阶段（如值班），"
+        "该指标只描述流程结束或状态目录映射，不参与 A_e。"
+    )
+    lines.append(
+        f"仿真结束时实际故障状态设备 {overall.currently_failed_entity_count} 台，"
         f"维修中设备 {overall.repair_in_progress_count} 台，"
         f"完成 {overall.completed_entity_count} 台，"
         f"停止 {overall.stopped_entity_count} 台。"
+    )
+    lines.append(
+        "partial 阶段故障的 failure_time 是故障发生时间，事件记录时间可能晚于"
+        " failure_time；结束可用性只按 simulation_end 快照判断。"
     )
     if overall.readiness is not None:
         lines.append(
@@ -91,22 +134,35 @@ def explain_node(result: EvaluationResult, node_id: str) -> str:
             f"累计可靠性暴露时间 = {node.total_reliability_exposure_time} 设备·天；"
             f"唯一暴露设备数 = {node.unique_exposed_entity_count}。"
         ),
-        (
+    ]
+    if node.module_type == "stage":
+        lines.append(
+            "设备平均理论生存概率 = "
+            f"{_number(node.mean_entity_theoretical_reliability)}；"
+            "阶段节点按 p_k=1-exp(-λ×elapsed_time) 逐步模型，"
+            "将每台设备各次阶段访问的完整访问生存概率相乘后求平均；"
+            "partial 访问使用截至仿真结束的观测暴露。"
+        )
+        lines.append(
+            "阶段节点的联合理论无故障概率未输出：实际访问序列依赖故障结果，"
+            "无法给出单一且可解释的联合概率。"
+        )
+    else:
+        lines.append(
             "设备平均节点理论可靠度 = "
             f"{_number(node.mean_entity_theoretical_reliability)}；"
             "这是按每台设备累计暴露时间计算后对设备求平均。"
-        ),
-        (
+        )
+        lines.append(
             "所有设备在该节点的联合理论无故障概率 = "
             f"{_number(node.joint_theoretical_no_failure_probability)}；"
             "这是联合概率，不是单台设备可靠度，也不是系统整体可靠度。"
-        ),
-        (
-            "节点实际故障频率 = "
-            f"{_percent(node.empirical_failure_frequency)}；"
-            "它来自实际抽样结果，不能替代理论可靠度。"
-        ),
-    ]
+        )
+    lines.append(
+        "节点实际故障频率 = "
+        f"{_percent(node.empirical_failure_frequency)}；"
+        "它来自实际抽样结果，不能替代理论可靠度。"
+    )
     if node.mean_entity_theoretical_reliability is None:
         lines.append("理论指标显示 N/A：该节点没有有效的正可靠性暴露时间。")
     if not node.actual_elapsed_complete:
@@ -149,6 +205,13 @@ def build_explanation(result: EvaluationResult) -> str:
 
 
 def explain_node_metric(node: NodeMetrics) -> str:
+    if node.module_type == "stage":
+        return (
+            f"{node.node_name}：设备平均理论生存概率 "
+            f"{_number(node.mean_entity_theoretical_reliability)}，"
+            f"实际故障频率 {_percent(node.empirical_failure_frequency)}；"
+            "阶段理论值按逐步访问模型计算，联合无故障概率不输出。"
+        )
     return (
         f"{node.node_name}：设备平均节点理论可靠度 "
         f"{_number(node.mean_entity_theoretical_reliability)}，"

@@ -1,3 +1,8 @@
+import { unitLabel } from "./project.js";
+
+export const DEFAULT_RELIABILITY_STEP = "1";
+export const DEFAULT_RELIABILITY_STEP_UNIT = "day";
+
 export const TARGET_STATUS_LABELS = {
   achieved: "已达成",
   not_achieved: "未达成",
@@ -7,7 +12,7 @@ export const TARGET_STATUS_LABELS = {
 
 export const TARGET_METRIC_LABELS = {
   overall_reliability: "装备使用可靠度",
-  end_availability: "结束可用性",
+  end_availability: "仿真结束可用性",
   readiness: "战备完好度",
 };
 
@@ -23,6 +28,31 @@ export function formatNumber(value, digits = 6) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return "N/A";
   return numeric.toFixed(digits);
+}
+
+export function formatReliabilityStep(
+  step,
+  stepUnit,
+  effectiveStep,
+  simulationUnit,
+) {
+  if (step === null || step === undefined || step === "") {
+    return "未记录";
+  }
+  const sourceUnit = stepUnit || simulationUnit;
+  const base = `${formatNumber(step, 6)} ${unitLabel(sourceUnit)}`;
+  if (
+    effectiveStep !== null &&
+    effectiveStep !== undefined &&
+    stepUnit &&
+    stepUnit !== simulationUnit
+  ) {
+    return `${base}（换算为 ${formatNumber(
+      effectiveStep,
+      6,
+    )} ${unitLabel(simulationUnit)}）`;
+  }
+  return base;
 }
 
 export function targetStatusLabel(status) {
@@ -52,9 +82,15 @@ export function formatSimulationError(error) {
       return detail.issues.map((issue) => issue.message).join("；");
     }
     if (typeof detail.message === "string") {
-      return detail.error
+      const nodeLabel = detail.node_name || detail.node_id;
+      const suffix =
+        nodeLabel && !detail.message.includes(nodeLabel)
+          ? `（涉及节点：${nodeLabel}）`
+          : "";
+      const base = detail.error
         ? `${detail.message}：${detail.error}`
         : detail.message;
+      return `${base}${suffix}`;
     }
   }
   return error?.message || "仿真运行失败";
@@ -93,7 +129,7 @@ export function buildTargetsFromProject(project) {
 export function buildEvaluationTargets(overallRaw, endRaw) {
   const overall = parseOptionalTarget(overallRaw, "整体可靠性目标");
   if (overall.error) return { targets: null, error: overall.error };
-  const end = parseOptionalTarget(endRaw, "结束可用性目标");
+  const end = parseOptionalTarget(endRaw, "仿真结束可用性目标");
   if (end.error) return { targets: null, error: end.error };
   if (overall.value === null && end.value === null) {
     return { targets: null, error: "" };

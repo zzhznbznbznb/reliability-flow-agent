@@ -395,7 +395,10 @@ class SimulationRuntime:
             time, _order, kind, entity_id, node_id, token = heapq.heappop(
                 self._queue
             )
-            if time > self.simulation_end:
+            # The simulation window is half-open: [start, end). Events
+            # exactly at the end are not processed, so no task can start at
+            # the cutoff and no post-cutoff completion can leak in.
+            if time >= self.simulation_end:
                 heapq.heappush(
                     self._queue,
                     (time, _order, kind, entity_id, node_id, token),
@@ -1359,8 +1362,10 @@ class SimulationRuntime:
             record.repaired = True
             record.fault_clear_time = time
             record.open_at_end = False
-            record.unavailable_time = max(
-                0.0, time - record.failure_time
+            record.unavailable_time = (
+                max(0.0, time - record.detection_time)
+                if record.detection_time is not None
+                else 0.0
             )
             newly_cleared = True
             self._record(
@@ -1491,7 +1496,7 @@ class SimulationRuntime:
             )
             return
         lam = float(config.lambda_per_day or 0.0)
-        step = float(self.config.reliability_step)
+        step = float(self.config.reliability_step_effective)
         start_time = entity.node_enter_time
         exposure_start = float(entity.stage_exposure.get(host_node_id, 0.0))
         elapsed = exposure_start
@@ -1554,6 +1559,16 @@ class SimulationRuntime:
                 "lambda": lam,
                 "lambda_unit": config.lambda_unit,
                 "step": step,
+                "step_unit": self.config.simulation_unit,
+                "step_input": self.config.reliability_step,
+                "step_input_unit": (
+                    self.config.reliability_step_unit_resolved
+                ),
+                "step_unit_source": (
+                    "legacy_simulation_unit"
+                    if self.config.reliability_step_unit_is_legacy
+                    else "explicit"
+                ),
                 "sampled_steps": step_index,
                 "duration": duration,
                 "exposure_start": exposure_start,
@@ -1656,7 +1671,11 @@ class SimulationRuntime:
             record.repaired = True
             record.fault_clear_time = time
             record.open_at_end = False
-            record.unavailable_time = max(0.0, time - record.failure_time)
+            record.unavailable_time = (
+                max(0.0, time - record.detection_time)
+                if record.detection_time is not None
+                else 0.0
+            )
             entity.currently_failed = False
             entity.repair_pending = False
             entity.repair_active = False
@@ -2058,7 +2077,7 @@ class SimulationRuntime:
                 continue
             if entity.pending_completion_time is None:
                 continue
-            if entity.pending_completion_time <= end:
+            if entity.pending_completion_time < end:
                 continue
             exposure = end - entity.node_enter_time
             if exposure < 0:
@@ -2133,7 +2152,13 @@ class SimulationRuntime:
                 interval_end = end
                 if record.repair_end_time is None:
                     record.repair_end_time = end
-            interval_start = max(start, record.failure_time)
+            # Availability starts only after detection confirms the fault.
+            # Actual failures that are never detected remain in history but
+            # contribute no unavailable time.
+            if record.detection_time is None:
+                record.unavailable_time = 0.0
+                continue
+            interval_start = max(start, record.detection_time)
             interval_end = min(end, max(interval_start, interval_end))
             record.unavailable_time = max(0.0, interval_end - interval_start)
             unavailable += record.unavailable_time
@@ -2179,6 +2204,108 @@ class SimulationRuntime:
                 "missing_reliability_ir",
                 "仿真缺少 Reliability IR",
             )
+        step_unit_source = (
+            "legacy_simulation_unit"
+            if self.config.reliability_step_unit_is_legacy
+            else "explicit"
+        )
+        warnings: list[SimulationIssue] = []
+        if step_unit_source == "legacy_simulation_unit":
+            warnings.append(
+                SimulationIssue(
+                    severity="warning",
+                    code="reliability_step_unit_legacy",
+                    message=(
+                        "未显式提供 reliability_step_unit；按旧语义将 "
+                        f"reliability_step={self.config.reliability_step} "
+                        "解释为 simulation_unit "
+                        f"({self.config.simulation_unit})。"
+                        "新配置应显式声明步长单位。"
+                    ),
+                    field="reliability_step_unit",
+                )
+            )
+        if self.stage_lifecycles:
+            names = "、".join(
+                lifecycle.block_name for lifecycle in self.stage_lifecycles
+            )
+            warnings.append(
+                SimulationIssue(
+                    severity="warning",
+                    code="stage_lifecycle_semantics",
+                    message=(
+                        f"阶段子流程 {names} 使用 RunTime 阶段生命周期语义："
+                        "检测通过退出/继续阶段，检测失败进入维修，"
+                        "维修任务完成后重新检测。"
+                    ),
+                    field="process.nodes",
+                )
+            )
+            detection_fields = {
+                "test_detected",
+                "last_test_detected",
+                "attributes.test_detected",
+                "attributes.last_test_detected",
+                "attributes.fault_detected",
+            }
+            legacy_blocks: list[str] = []
+            overridden_blocks: list[str] = []
+            for lifecycle in self.stage_lifecycles:
+                decision = self.node_by_id.get(lifecycle.decision_node_id)
+                if decision is None:
+                    continue
+                edges = self.outgoing.get(decision.id, [])
+                fields = {
+                    edge.condition.field
+                    for edge in edges
+                    if edge.condition is not None
+                    and edge.condition.field is not None
+                }
+                if fields and not fields.intersection(detection_fields):
+                    legacy_blocks.append(lifecycle.block_name)
+                if not lifecycle.open_ended:
+                    end_ids = set(lifecycle.end_node_ids)
+                    pass_edges = [
+                        edge
+                        for edge in edges
+                        if edge.condition is not None
+                        and edge.condition.op == "eq"
+                        and edge.condition.value is False
+                    ]
+                    if not pass_edges:
+                        pass_edges = [
+                            edge for edge in edges if edge.kind == "default"
+                        ]
+                    if pass_edges and pass_edges[0].target not in end_ids:
+                        overridden_blocks.append(lifecycle.block_name)
+            if legacy_blocks:
+                warnings.append(
+                    SimulationIssue(
+                        severity="warning",
+                        code="stage_condition_uses_legacy_attribute",
+                        message=(
+                            "阶段子流程 "
+                            + "、".join(legacy_blocks)
+                            + " 的条件字段不是运行时检测字段；运行时已按"
+                            "阶段生命周期使用 test_detected 控制分支。"
+                        ),
+                        field="process.nodes",
+                    )
+                )
+            if overridden_blocks:
+                warnings.append(
+                    SimulationIssue(
+                        severity="warning",
+                        code="stage_pass_edge_runtime_override",
+                        message=(
+                            "阶段子流程 "
+                            + "、".join(overridden_blocks)
+                            + " 的检测通过边未直接指向子流程出口；运行时已"
+                            "按阶段生命周期直接退出阶段。"
+                        ),
+                        field="process.nodes",
+                    )
+                )
         return SimulationResult(
             process_id=self.process.process_id,
             process_version=self.process.version,
@@ -2204,7 +2331,14 @@ class SimulationRuntime:
             simulation_end=self.simulation_end,
             simulation_duration=self.config.simulation_duration,
             simulation_unit=self.config.simulation_unit,
+            reliability_step=self.config.reliability_step,
+            reliability_step_unit=self.config.reliability_step_unit_resolved,
+            reliability_step_unit_source=step_unit_source,
+            reliability_step_effective=float(
+                self.config.reliability_step_effective
+            ),
             project=self.config.project,
+            warnings=warnings,
             event_count=len(self._events),
             reliability_sample_count=self._reliability_sample_count,
             total_failure_count=sum(

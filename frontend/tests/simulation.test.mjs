@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  DEFAULT_RELIABILITY_STEP,
+  DEFAULT_RELIABILITY_STEP_UNIT,
   buildEvaluationTargets,
   formatNumber,
   formatPercent,
+  formatReliabilityStep,
+  formatSimulationError,
   parseOptionalTarget,
   targetMetricLabel,
   targetStatusLabel,
@@ -24,6 +28,20 @@ test("formatNumber preserves N/A instead of inventing zero", () => {
   assert.equal(formatNumber(undefined), "N/A");
 });
 
+test("new reliability step defaults to one day", () => {
+  assert.equal(DEFAULT_RELIABILITY_STEP, "1");
+  assert.equal(DEFAULT_RELIABILITY_STEP_UNIT, "day");
+});
+
+test("reliability step label shows source and converted units", () => {
+  assert.equal(formatReliabilityStep(1, "day", 1, "day"), "1.000000 天");
+  assert.equal(
+    formatReliabilityStep(1, "day", 1 / 365, "year"),
+    "1.000000 天（换算为 0.002740 年）",
+  );
+  assert.equal(formatReliabilityStep(null, null, null, "day"), "未记录");
+});
+
 test("target status labels and tones are stable", () => {
   assert.equal(targetStatusLabel("achieved"), "已达成");
   assert.equal(targetStatusLabel("not_achieved"), "未达成");
@@ -32,6 +50,19 @@ test("target status labels and tones are stable", () => {
   assert.equal(targetStatusTone("unevaluable"), "warn");
   assert.equal(targetMetricLabel("overall_reliability"), "装备使用可靠度");
   assert.equal(targetMetricLabel("readiness"), "战备完好度");
+});
+
+test("time-plan diagnostics include the involved node", () => {
+  const message = formatSimulationError({
+    payload: {
+      detail: {
+        code: "time_plan_missing_duration",
+        message: "任务节点缺少持续时间",
+        node_name: "运输",
+      },
+    },
+  });
+  assert.equal(message, "任务节点缺少持续时间（涉及节点：运输）");
 });
 
 test("optional target parsing accepts blank, zero and one", () => {

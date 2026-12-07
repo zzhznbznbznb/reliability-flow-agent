@@ -272,12 +272,6 @@ export function validateReliabilityReadiness(spec, reliability, project) {
       ) {
         issues.push(`测试模块「${node.name}」缺少故障检测率 Ft。`);
       }
-      if (
-        (config?.test_time === null || config?.test_time === undefined) &&
-        node.duration == null
-      ) {
-        issues.push(`测试模块「${node.name}」缺少测试时间。`);
-      }
     } else if (node.duration == null) {
       issues.push(`普通活动「${node.name}」缺少持续时间。`);
     }

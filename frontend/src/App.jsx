@@ -1,18 +1,15 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
-  Controls,
-  MarkerType,
   MiniMap,
+  PanOnScrollMode,
   ReactFlow,
   useEdgesState,
   useNodesState,
-  useReactFlow,
 } from "@xyflow/react";
-import dagre from "@dagrejs/dagre";
 
 import { api, issuesFromError } from "./api";
-import { nodeTypes, nodeSize } from "./flow/nodes";
+import { nodeTypes } from "./flow/nodes";
 import { edgeTypes } from "./flow/edges";
 import * as nested from "./flow/nested";
 import AgentPanel from "./components/AgentPanel";
@@ -31,7 +28,12 @@ import {
   buildTargetsFromProject,
   validateProject,
 } from "./project.js";
-import { formatSimulationError } from "./simulation.js";
+import {
+  DEFAULT_RELIABILITY_STEP,
+  DEFAULT_RELIABILITY_STEP_UNIT,
+  formatSimulationError,
+  parseOptionalTarget,
+} from "./simulation.js";
 
 const EDGE_COLORS = {
   normal: "#64748b",
@@ -56,6 +58,9 @@ const DEFAULT_SIMULATION_FORM = {
   random_seed: "2026",
   failure_policy: "require_failure_exit",
   failure_sampling: "time_to_failure",
+  reliability_step: DEFAULT_RELIABILITY_STEP,
+  reliability_step_unit: DEFAULT_RELIABILITY_STEP_UNIT,
+  max_iterations: "20",
 };
 
 const AGENT_EVENT_TYPES = [
@@ -143,14 +148,6 @@ function syncSpecialRefs(spec) {
   return nested.syncSpecialRefs(spec);
 }
 
-function autoLayoutSpec(spec) {
-  return nested.autoLayoutSpec(spec);
-}
-
-function ensurePositions(spec) {
-  return nested.ensurePositions(spec);
-}
-
 function toFlowNodes(
   spec,
   selectedNodeId,
@@ -236,7 +233,18 @@ function createDraft(name = "未命名流程") {
     ],
     guards: { max_node_visits: 10000 },
   };
-  return autoLayoutSpec(draft);
+  return nested.buildFixedLayout(draft);
+}
+
+function expandedMapFor(spec) {
+  const next = {};
+  if (!spec) return next;
+  nested.walkScopes(spec, (scope) => {
+    for (const node of scope.nodes || []) {
+      if (node.type === "subprocess") next[node.id] = true;
+    }
+  });
+  return next;
 }
 
 function findNodeByName(spec, query) {
@@ -332,7 +340,6 @@ function IssuesBar({ issues, validationState }) {
 }
 
 export default function App() {
-  const { fitView } = useReactFlow();
   const [spec, setSpec] = useState(null);
   const [processId, setProcessId] = useState(null);
   const [latestVersion, setLatestVersion] = useState(0);
@@ -361,7 +368,6 @@ export default function App() {
   const [reliabilityProcess, setReliabilityProcess] = useState(null);
   const [reliabilityBusy, setReliabilityBusy] = useState(false);
   const [simulationOpen, setSimulationOpen] = useState(false);
-  const [projectCollapsed, setProjectCollapsed] = useState(false);
   const [simulationForm, setSimulationForm] = useState(
     DEFAULT_SIMULATION_FORM,
   );
@@ -369,6 +375,14 @@ export default function App() {
   const [simulationPhase, setSimulationPhase] = useState("idle");
   const [simulationResult, setSimulationResult] = useState(null);
   const [simulationError, setSimulationError] = useState("");
+  const [optimizationJobState, setOptimizationJobState] = useState(null);
+  const [optimizationIterations, setOptimizationIterations] = useState([]);
+  const [optimizationCatalog, setOptimizationCatalog] = useState([]);
+  const [optimizationSelectedIds, setOptimizationSelectedIds] = useState([]);
+  const [optimizationLoading, setOptimizationLoading] = useState(false);
+  const [optimizationBusy, setOptimizationBusy] = useState(false);
+  const [optimizationApplying, setOptimizationApplying] = useState(false);
+  const [optimizationError, setOptimizationError] = useState("");
   const [experiments, setExperiments] = useState([]);
   const [experimentLoading, setExperimentLoading] = useState(false);
   const [preview, setPreview] = useState(null);
@@ -394,29 +408,6 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(""), 3600);
   }, []);
 
-  const fitLater = useCallback(() => {
-    window.setTimeout(() => {
-      fitView({ padding: 0.18, minZoom: 0.4, maxZoom: 1.15, duration: 300 });
-    }, 180);
-  }, [fitView]);
-
-  const focusBlock = useCallback(
-    (blockId) => {
-      if (!spec) return;
-      const ids = nested.collectBlockNodeIds(spec, blockId);
-      window.setTimeout(() => {
-        fitView({
-          nodes: ids.map((id) => ({ id })),
-          padding: 0.12,
-          minZoom: 0.55,
-          maxZoom: 1.25,
-          duration: 350,
-        });
-      }, 220);
-    },
-    [fitView, spec],
-  );
-
   const projectValidation = useMemo(
     () => validateProject(project),
     [project],
@@ -439,12 +430,7 @@ export default function App() {
         setProject({
           ...emptyProject(),
           ...parsed,
-          simulation_total_time:
-            parsed.simulation_total_time === "" ||
-            parsed.simulation_total_time === null ||
-            parsed.simulation_total_time === undefined
-              ? "100"
-              : parsed.simulation_total_time,
+          simulation_total_time: parsed.simulation_total_time ?? "",
         });
       } else {
         setProject(emptyProject());
@@ -496,35 +482,21 @@ export default function App() {
 
   const handleToggleBlock = useCallback(
     (blockId) => {
-      const next = nested.toggleBlock(expandedBlocks, blockId);
-      setExpandedBlocks(next);
-      if (next[blockId]) {
-        focusBlock(blockId);
-      } else {
-        fitLater();
-      }
+      setExpandedBlocks((current) => nested.toggleBlock(current, blockId));
     },
-    [expandedBlocks, fitLater, focusBlock],
+    [],
   );
 
   const expandAllBlocks = useCallback(() => {
     setExpandedBlocks((current) => {
       if (!spec) return current;
-      const next = { ...current };
-      nested.walkScopes(spec, (scope) => {
-        for (const node of scope.nodes || []) {
-          if (node.type === "subprocess") next[node.id] = true;
-        }
-      });
-      return next;
+      return { ...current, ...expandedMapFor(spec) };
     });
-    fitLater();
-  }, [fitLater, spec]);
+  }, [spec]);
 
   const collapseAllBlocks = useCallback(() => {
     setExpandedBlocks({});
-    fitLater();
-  }, [fitLater]);
+  }, []);
 
   const refreshProcesses = useCallback(async () => {
     const data = await api.listProcesses();
@@ -620,18 +592,29 @@ export default function App() {
     [],
   );
 
+  const displaySpec = useMemo(
+    () => (spec ? nested.buildFixedLayout(spec, expandedBlocks) : null),
+    [spec, expandedBlocks],
+  );
+
   useEffect(() => {
-    if (spec) {
+    if (displaySpec) {
       setRfNodes(
-        toFlowNodes(spec, selectedNodeId, expandedBlocks, handleToggleBlock, {
-          onEditParameters: openNodeParameters,
-          reliabilityByNode,
-          unit: project.simulation_unit || "day",
-        }),
+        toFlowNodes(
+          displaySpec,
+          selectedNodeId,
+          expandedBlocks,
+          handleToggleBlock,
+          {
+            onEditParameters: openNodeParameters,
+            reliabilityByNode,
+            unit: project.simulation_unit || "day",
+          },
+        ),
       );
     }
   }, [
-    spec,
+    displaySpec,
     selectedNodeId,
     expandedBlocks,
     handleToggleBlock,
@@ -642,18 +625,10 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (spec) {
-      setRfEdges(toFlowEdges(spec, selectedEdgeId, expandedBlocks));
+    if (displaySpec) {
+      setRfEdges(toFlowEdges(displaySpec, selectedEdgeId, expandedBlocks));
     }
-  }, [spec, selectedEdgeId, expandedBlocks, setRfEdges]);
-
-  useEffect(() => {
-    if (!spec) return undefined;
-    const timer = window.setTimeout(() => {
-      fitView({ padding: 0.18, minZoom: 0.4, maxZoom: 1.15, duration: 0 });
-    }, 360);
-    return () => window.clearTimeout(timer);
-  }, [spec, fitView]);
+  }, [displaySpec, selectedEdgeId, expandedBlocks, setRfEdges]);
 
   useEffect(() => {
     if (!spec) return undefined;
@@ -694,7 +669,7 @@ export default function App() {
       setContentHash(null);
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
-      fitLater();
+      setExpandedBlocks(expandedMapFor(draft));
       setMessages((current) => [
         ...current,
         {
@@ -703,7 +678,7 @@ export default function App() {
         },
       ]);
     },
-    [fitLater],
+    [],
   );
 
   const openProcess = useCallback(
@@ -715,30 +690,25 @@ export default function App() {
           api.getProcess(id, version),
         ]);
         const document = documentData.process;
-        const layoutGenerated = (document.nodes || []).some(
-          (node) => !node.position,
-        );
+        const nextSpec = normalizeSpec(document);
         setProcessId(id);
         setLatestVersion(versionData.versions?.[0]?.version ?? document.version);
         setViewingVersion(document.version);
         setVersions(versionData.versions || []);
-        setSpec(ensurePositions(normalizeSpec(document)));
-        setDirty(layoutGenerated);
+        setSpec(nextSpec);
+        setExpandedBlocks(expandedMapFor(nextSpec));
+        setDirty(false);
         setContentHash(document.content_hash);
         setIssues([]);
         setSelectedNodeId(null);
         setSelectedEdgeId(null);
-        fitLater();
-        if (layoutGenerated) {
-          showToast("该流程缺少画布坐标，已自动布局；保存后会写入 Process IR。");
-        }
       } catch (error) {
         showToast(error.message || "打开流程失败");
       } finally {
         setBusy(false);
       }
     },
-    [fitLater, showToast],
+    [showToast],
   );
 
   useEffect(() => {
@@ -792,12 +762,6 @@ export default function App() {
       return null;
     }
   }, [spec]);
-
-  const autoLayout = useCallback(() => {
-    setSpec((current) => (current ? autoLayoutSpec(current) : current));
-    setDirty(true);
-    window.setTimeout(() => fitView({ padding: 0.22, duration: 300 }), 60);
-  }, [fitView]);
 
   const updateNode = useCallback(
     (updatedNode) => {
@@ -1226,6 +1190,14 @@ export default function App() {
         fail("随机种子必须是大于等于 0 的整数。");
         return;
       }
+      const reliabilityStep = Number(simulationForm.reliability_step);
+      if (!Number.isFinite(reliabilityStep) || reliabilityStep <= 0) {
+        fail("可靠性判断步长必须是大于 0 的数字。");
+        return;
+      }
+      const reliabilityStepUnit =
+        simulationForm.reliability_step_unit ||
+        DEFAULT_RELIABILITY_STEP_UNIT;
 
       const targets = buildTargetsFromProject(project);
       const hasCompleteProjectTargets =
@@ -1242,6 +1214,8 @@ export default function App() {
           simulationForm.failure_policy || "require_failure_exit",
         failure_sampling:
           simulationForm.failure_sampling || "time_to_failure",
+        reliability_step: reliabilityStep,
+        reliability_step_unit: reliabilityStepUnit,
       };
       if (targets) payload.evaluation_targets = targets;
 
@@ -1273,11 +1247,301 @@ export default function App() {
     setSimulationForm((current) => ({ ...current, [key]: value }));
   }, []);
 
+  const toggleOptimizationParameter = useCallback((parameterId) => {
+    setOptimizationSelectedIds((current) =>
+      current.includes(parameterId)
+        ? current.filter((item) => item !== parameterId)
+        : [...current, parameterId],
+    );
+  }, []);
+
+  const startOptimization = useCallback(async () => {
+    if (optimizationBusy) return;
+    setSimulationOpen(true);
+    setOptimizationError("");
+
+    const fail = (message) => {
+      setOptimizationError(message);
+    };
+
+    if (!processId) {
+      fail("请先保存 Process IR。");
+      return;
+    }
+    if (viewingVersion && latestVersion && viewingVersion !== latestVersion) {
+      fail("当前正在查看历史版本，请切换到最新版本后再启动自动优化。");
+      return;
+    }
+    if (dirty) {
+      fail("当前流程有未保存修改，请先保存后再启动自动优化。");
+      return;
+    }
+    if (validationState !== "valid") {
+      fail("流程结构校验未通过，请先修正校验问题。");
+      return;
+    }
+    if (reliabilityStatus !== "bound" || !reliabilityReadiness?.ready) {
+      fail(
+        reliabilityReadiness?.issues?.length
+          ? `仿真参数未就绪：${reliabilityReadiness.issues.join("；")}`
+          : "当前版本没有完整绑定的 Reliability IR。",
+      );
+      return;
+    }
+
+    const selectedCatalog = optimizationCatalog.filter(
+      (parameter) =>
+        optimizationSelectedIds.includes(parameter.parameter_id) &&
+        parameter.optimizable &&
+        parameter.current_value !== null &&
+        parameter.current_value !== undefined,
+    );
+    if (selectedCatalog.length === 0) {
+      fail("请至少选择一个参与优化的参数。");
+      return;
+    }
+
+    const reliabilityTarget = parseOptionalTarget(
+      project.reliability_target,
+      "装备使用可靠度目标",
+    );
+    const readinessTarget = parseOptionalTarget(
+      project.readiness_target,
+      "战备完好率目标",
+    );
+    if (reliabilityTarget.error) {
+      fail(reliabilityTarget.error);
+      return;
+    }
+    if (readinessTarget.error) {
+      fail(readinessTarget.error);
+      return;
+    }
+    if (reliabilityTarget.value === null && readinessTarget.value === null) {
+      fail("请至少设置一个优化目标。");
+      return;
+    }
+
+    const entityCount = Number(project.missile_count);
+    if (!Number.isInteger(entityCount) || entityCount < 1) {
+      fail("导弹总数量必须是大于等于 1 的整数。");
+      return;
+    }
+    const maxIterations = Number(simulationForm.max_iterations);
+    if (!Number.isInteger(maxIterations) || maxIterations < 1) {
+      fail("优化执行轮数必须是大于等于 1 的整数。");
+      return;
+    }
+    const simulationStart = Number(simulationForm.simulation_start ?? 0);
+    if (!Number.isFinite(simulationStart) || simulationStart < 0) {
+      fail("仿真开始时间必须是大于等于 0 的数字。");
+      return;
+    }
+    const baseSeed = Number(simulationForm.random_seed);
+    if (!Number.isInteger(baseSeed) || baseSeed < 0) {
+      fail("随机种子必须是大于等于 0 的整数。");
+      return;
+    }
+    const reliabilityStep = Number(simulationForm.reliability_step);
+    if (!Number.isFinite(reliabilityStep) || reliabilityStep <= 0) {
+      fail("可靠性判断步长必须是大于 0 的数字。");
+      return;
+    }
+
+    const simulationUnit = project.simulation_unit || "day";
+    const payload = {
+      process_version: viewingVersion || undefined,
+      entity_count: entityCount,
+      simulation_start: simulationStart,
+      simulation_unit: simulationUnit,
+      base_seed: baseSeed,
+      failure_policy:
+        simulationForm.failure_policy || "require_failure_exit",
+      failure_sampling:
+        simulationForm.failure_sampling || "time_to_failure",
+      reliability_step: reliabilityStep,
+      reliability_step_unit:
+        simulationForm.reliability_step_unit ||
+        DEFAULT_RELIABILITY_STEP_UNIT,
+      targets: {
+        overall_reliability_min: reliabilityTarget.value,
+        readiness_min: readinessTarget.value,
+      },
+      parameters: selectedCatalog.map((parameter) => ({
+        parameter_id: parameter.parameter_id,
+        initial_value: Number(parameter.current_value),
+      })),
+      max_iterations: maxIterations,
+    };
+
+    setOptimizationBusy(true);
+    try {
+      const data = await api.startOptimization(processId, payload);
+      setOptimizationJobState(data);
+      setOptimizationIterations(data.iteration_summaries || []);
+      setOptimizationError("");
+    } catch (runError) {
+      fail(formatSimulationError(runError));
+    } finally {
+      setOptimizationBusy(false);
+    }
+  }, [
+    dirty,
+    latestVersion,
+    optimizationBusy,
+    optimizationCatalog,
+    optimizationSelectedIds,
+    processId,
+    project,
+    reliabilityReadiness,
+    reliabilityStatus,
+    simulationForm,
+    validationState,
+    viewingVersion,
+  ]);
+
+  const cancelOptimization = useCallback(async () => {
+    const jobId = optimizationJobState?.job_id;
+    if (!jobId) return;
+    setOptimizationError("");
+    try {
+      const data = await api.cancelOptimization(jobId);
+      setOptimizationJobState(data);
+      setOptimizationIterations(data.iteration_summaries || []);
+    } catch (runError) {
+      setOptimizationError(formatSimulationError(runError));
+    }
+  }, [optimizationJobState?.job_id]);
+
+  const applyOptimization = useCallback(async () => {
+    const jobId = optimizationJobState?.job_id;
+    if (!jobId || !optimizationJobState.best_iteration) return;
+    if (
+      !window.confirm(
+        `确认应用第 ${optimizationJobState.best_iteration} 轮最佳参数并创建新的配置版本吗？`,
+      )
+    ) {
+      return;
+    }
+    setOptimizationApplying(true);
+    setOptimizationError("");
+    try {
+      const result = await api.applyOptimization(jobId, { confirm: true });
+      showToast(
+        `优化参数已应用：Process v${result.process_version} · Reliability r${result.reliability_revision}`,
+      );
+      if (processId) {
+        await openProcess(processId);
+      }
+    } catch (runError) {
+      setOptimizationError(formatSimulationError(runError));
+    } finally {
+      setOptimizationApplying(false);
+    }
+  }, [
+    optimizationJobState?.best_iteration,
+    optimizationJobState?.job_id,
+    openProcess,
+    processId,
+    showToast,
+  ]);
+
   useEffect(() => {
     setSimulationResult(null);
     setSimulationError("");
     setSimulationPhase("idle");
+    setOptimizationJobState(null);
+    setOptimizationIterations([]);
+    setOptimizationCatalog([]);
+    setOptimizationSelectedIds([]);
+    setOptimizationError("");
   }, [processId, viewingVersion]);
+
+  useEffect(() => {
+    if (!processId || !viewingVersion || reliabilityStatus !== "bound") {
+      setOptimizationCatalog([]);
+      setOptimizationSelectedIds([]);
+      setOptimizationLoading(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setOptimizationLoading(true);
+    api
+      .getOptimizationParameters(
+        processId,
+        viewingVersion,
+        project.simulation_unit || "day",
+      )
+      .then((data) => {
+        if (cancelled) return;
+        setOptimizationCatalog(data.parameters || []);
+        setOptimizationSelectedIds([]);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setOptimizationCatalog([]);
+        setOptimizationError(formatSimulationError(error));
+      })
+      .finally(() => {
+        if (!cancelled) setOptimizationLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    processId,
+    project.simulation_unit,
+    reliabilityStatus,
+    viewingVersion,
+  ]);
+
+  useEffect(() => {
+    if (!processId || !viewingVersion) return undefined;
+    let cancelled = false;
+    api
+      .listOptimizations(processId, viewingVersion)
+      .then((data) => {
+        if (cancelled) return;
+        const latest = (data.optimizations || [])[0] || null;
+        setOptimizationJobState(latest);
+        setOptimizationIterations(latest?.iteration_summaries || []);
+      })
+      .catch(() => {
+        // Keep the panel usable even if optimization history is unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [processId, viewingVersion]);
+
+  useEffect(() => {
+    const jobId = optimizationJobState?.job_id;
+    if (!jobId) return undefined;
+    if (
+      ["completed", "cancelled", "interrupted", "failed"].includes(
+        optimizationJobState.status,
+      )
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const data = await api.getOptimization(jobId);
+        if (cancelled) return;
+        setOptimizationJobState(data);
+        setOptimizationIterations(data.iteration_summaries || []);
+      } catch {
+        // A transient polling failure must not clear completed rows.
+      }
+    };
+    poll();
+    const timer = window.setInterval(poll, 900);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [optimizationJobState?.job_id, optimizationJobState?.status]);
 
   const loadVersion = useCallback(
     async (version) => {
@@ -1286,34 +1550,22 @@ export default function App() {
       try {
         const data = await api.getProcess(processId, version);
         const document = data.process;
-        setSpec(ensurePositions(normalizeSpec(document)));
+        const nextSpec = normalizeSpec(document);
+        setSpec(nextSpec);
+        setExpandedBlocks(expandedMapFor(nextSpec));
         setViewingVersion(document.version);
         setDirty(false);
         setContentHash(document.content_hash);
         setIssues([]);
         setSelectedNodeId(null);
         setSelectedEdgeId(null);
-        fitLater();
       } catch (error) {
         showToast(error.message || "加载历史版本失败");
       } finally {
         setBusy(false);
       }
     },
-    [fitLater, processId, showToast],
-  );
-
-  const handleNodeDragStop = useCallback(
-    (_event, node) => {
-      const specPosition = nested.flowPositionToSpec(
-        node.position,
-        node.parentId || null,
-      );
-      mutateSpec((current) =>
-        nested.updateNodePosition(current, node.id, specPosition),
-      );
-    },
-    [mutateSpec],
+    [processId, showToast],
   );
 
   const handleNodesDelete = useCallback(
@@ -1353,8 +1605,9 @@ export default function App() {
       try {
         const text = await file.text();
         const parsed = JSON.parse(text);
-        const imported = ensurePositions(normalizeSpec(parsed));
+        const imported = normalizeSpec(parsed);
         setSpec(imported);
+        setExpandedBlocks(expandedMapFor(imported));
         setProcessId(null);
         setLatestVersion(0);
         setViewingVersion(null);
@@ -1363,13 +1616,12 @@ export default function App() {
         setSelectedNodeId(null);
         setSelectedEdgeId(null);
         setContentHash(null);
-        fitLater();
         showToast(`已导入「${imported.name}」作为新的未保存草稿。`);
       } catch (error) {
         showToast(`导入失败：${error.message}`);
       }
     },
-    [fitLater, showToast],
+    [showToast],
   );
 
   const exportJson = useCallback(() => {
@@ -1919,8 +2171,9 @@ export default function App() {
         );
         if (!ok) return;
       }
-      const nextSpec = ensurePositions(normalizeSpec(message.spec));
+      const nextSpec = normalizeSpec(message.spec);
       setSpec(nextSpec);
+      setExpandedBlocks(expandedMapFor(nextSpec));
       if (keepExisting) {
         setViewingVersion(state.latestVersion);
       } else {
@@ -1940,14 +2193,13 @@ export default function App() {
           item.id === message.id ? { ...item, applied: true } : item,
         ),
       );
-      fitLater();
       showToast(
         keepExisting
           ? "已把 Agent 方案应用到当前流程草稿，请检查后手动保存。"
           : "已把 Agent 方案应用为新的流程草稿，请检查后手动保存。",
       );
     },
-    [fitLater, showToast],
+    [showToast],
   );
 
   const applyReliabilityProposal = useCallback(
@@ -2228,11 +2480,24 @@ export default function App() {
           />
 
           <div className="canvas-card">
+            <div className="canvas-lock-tip">
+              画布已固定 · 点击模块编辑，点击空白返回列表
+            </div>
             <ReactFlow
               nodes={rfNodes}
               edges={rfEdges}
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
+              nodesDraggable={false}
+              nodesConnectable={false}
+              edgesFocusable={false}
+              edgesReconnectable={false}
+              panOnDrag={false}
+              panOnScroll
+              panOnScrollMode={PanOnScrollMode.Vertical}
+              selectionOnDrag={false}
+              zoomOnScroll={false}
+              zoomOnPinch
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onNodeClick={(_event, node) => {
@@ -2243,43 +2508,34 @@ export default function App() {
               onNodeDoubleClick={(_event, node) => {
                 if (node.type === "subprocess") handleToggleBlock(node.id);
               }}
-              onEdgeClick={(_event, edge) => {
-                setSelectedEdgeId(edge.id);
-                setSelectedNodeId(null);
-                setInspectorTab("business");
-              }}
               onPaneClick={() => {
                 setSelectedNodeId(null);
                 setSelectedEdgeId(null);
                 setInspectorTab("business");
               }}
-              onNodeDragStop={handleNodeDragStop}
               onNodesDelete={handleNodesDelete}
               onEdgesDelete={handleEdgesDelete}
-              onConnect={handleConnect}
-              minZoom={0.3}
-              maxZoom={1.8}
-              fitView
-              fitViewOptions={{ padding: 0.18, minZoom: 0.4, maxZoom: 1.15 }}
+              minZoom={0.4}
+              maxZoom={1.5}
+              zoomOnDoubleClick={false}
+              defaultViewport={{ x: 60, y: 28, zoom: 1 }}
               proOptions={{ hideAttribution: true }}
               deleteKeyCode={["Backspace", "Delete"]}
-              connectionLineStyle={{ stroke: "#7c3aed", strokeWidth: 1.8 }}
             >
-              <Background color="#dbe3ec" gap={22} size={1.2} />
+              <Background color="#cbd5e1" gap={18} size={1} />
               <MiniMap
-                pannable
-                zoomable
+                pannable={false}
+                zoomable={false}
                 nodeColor={(node) =>
                   ({
                     start: "#10b981",
                     end: "#3b82f6",
                     decision: "#f59e0b",
                     task: "#6479cb",
-                    subprocess: "#7c3aed",
+                    subprocess: "#94a3b8",
                   })[node.type] || "#94a3b8"
                 }
               />
-              <Controls showInteractive={false} />
             </ReactFlow>
             {preview?.svg && preview.visible && (
               <div className="canvas-preview-overlay">
@@ -2376,6 +2632,18 @@ export default function App() {
             experimentLoading={experimentLoading}
             onListExperiments={refreshExperiments}
             onLoadExperiment={loadExperiment}
+            optimizationJob={optimizationJobState}
+            optimizationIterations={optimizationIterations}
+            optimizationCatalog={optimizationCatalog}
+            optimizationSelectedIds={optimizationSelectedIds}
+            optimizationLoading={optimizationLoading}
+            optimizationBusy={optimizationBusy}
+            optimizationApplying={optimizationApplying}
+            optimizationError={optimizationError}
+            onToggleOptimizationParameter={toggleOptimizationParameter}
+            onStartOptimization={startOptimization}
+            onCancelOptimization={cancelOptimization}
+            onApplyOptimization={applyOptimization}
           />
 
           <IssuesBar issues={issues} validationState={validationState} />
@@ -2392,6 +2660,7 @@ export default function App() {
           selectedEdge={selectedEdge}
           reliabilityNode={reliabilityNode}
           reliabilityContext={reliabilityContext}
+          reliabilityByNode={reliabilityByNode}
           onUpdateNode={updateNode}
           onDeleteNode={deleteNode}
           onUpdateEdge={updateEdge}
@@ -2401,6 +2670,15 @@ export default function App() {
           onSaveReliability={saveReliabilityForNode}
           project={project}
           initialTab={inspectorTab}
+          onSelectNode={(nodeId) => {
+            setSelectedNodeId(nodeId);
+            setSelectedEdgeId(null);
+            setInspectorTab("business");
+          }}
+          onClearSelection={() => {
+            setSelectedNodeId(null);
+            setSelectedEdgeId(null);
+          }}
         />
       </div>
 

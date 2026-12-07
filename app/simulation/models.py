@@ -7,7 +7,11 @@ from typing import Any, Literal
 from pydantic import ConfigDict, Field
 
 from app.domain.process_ir import StrictModel
-from app.simulation.config import FailureSampling, ProjectParameters
+from app.simulation.config import (
+    FailureSampling,
+    ProjectParameters,
+    SimulationUnit,
+)
 
 
 class SimulationIssue(StrictModel):
@@ -127,8 +131,15 @@ class SimulationResult(StrictModel):
     simulation_start: float = 0.0
     simulation_end: float = Field(gt=0)
     simulation_duration: float | None = None
-    simulation_unit: Literal["hour", "day", "month", "year"] = "day"
+    simulation_unit: SimulationUnit = "day"
+    reliability_step: float | None = None
+    reliability_step_unit: SimulationUnit | None = None
+    reliability_step_unit_source: Literal[
+        "explicit", "legacy_simulation_unit"
+    ] | None = None
+    reliability_step_effective: float | None = None
     project: ProjectParameters | None = None
+    warnings: list[SimulationIssue] = Field(default_factory=list)
     event_count: int = Field(ge=0)
     reliability_sample_count: int = Field(ge=0)
     total_failure_count: int = Field(ge=0)

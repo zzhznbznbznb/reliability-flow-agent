@@ -5,6 +5,7 @@ from copy import deepcopy
 
 from app.evaluation.evaluator import evaluate_simulation
 from app.evaluation.models import EvaluationConfig, EvaluationTargets
+from app.simulation.models import FailureRecord
 from tests.evaluation.helpers import (
     STATUS_CATALOG,
     completed_entity,
@@ -122,10 +123,13 @@ def test_multiple_failures_on_one_entity_count_once_in_r_e() -> None:
     assert evaluation.overall.ever_failed_entity_count == 1
     assert evaluation.overall.total_failure_count == 2
     assert evaluation.overall.mean_failure_count_per_entity == 2.0
-    assert evaluation.overall.end_availability is not None
+    assert evaluation.overall.end_availability == 1.0
+    assert evaluation.overall.end_available_count == 1
+    assert evaluation.overall.end_unavailable_count == 0
+    assert evaluation.overall.end_failed_count == 0
 
 
-def test_good_bad_unknown_classification_and_null_end_availability() -> None:
+def test_flow_end_status_diagnostics_do_not_drive_end_availability() -> None:
     process = make_process(status_catalog=STATUS_CATALOG, status_on_enter="operational")
     reliability = make_reliability(process, lam=0.0)
     entities = [
@@ -143,16 +147,20 @@ def test_good_bad_unknown_classification_and_null_end_availability() -> None:
     assert overall.good_end_count == 1
     assert overall.bad_end_count == 1
     assert overall.unknown_end_count == 1
-    assert overall.availability_evaluable is False
-    assert overall.end_availability is None
+    assert overall.availability_evaluable is True
+    assert overall.end_availability == 1.0
+    assert overall.end_available_count == 3
+    assert overall.end_unavailable_count == 0
+    assert overall.end_availability_basis == "simulation_end_snapshot"
     assert overall.observed_good_end_fraction == 1 / 3
     assert overall.good_end_count + overall.bad_end_count + overall.unknown_end_count == 3
     assert "unknown_end_state" in _extract_warning_codes(evaluation)
+    assert "availability_unevaluable" not in _extract_warning_codes(evaluation)
     availability_target = next(
         item for item in evaluation.targets if item.metric == "end_availability"
     )
-    assert availability_target.status == "unevaluable"
-    assert availability_target.actual is None
+    assert availability_target.status == "achieved"
+    assert availability_target.actual == 1.0
 
 
 def test_failure_counter_mismatch_keeps_sample_metric_and_warns() -> None:
@@ -246,7 +254,7 @@ def test_non_participating_node_is_not_in_node_metrics() -> None:
     assert evaluation.overall.total_failure_count == 0
 
 
-def test_targets_achieved_not_achieved_and_unevaluable_precedence() -> None:
+def test_targets_achieved_not_achieved_and_snapshot_precedence() -> None:
     process = make_process(status_catalog=STATUS_CATALOG, status_on_enter="operational")
     reliability = make_reliability(process, lam=0.0)
 
@@ -276,7 +284,7 @@ def test_targets_achieved_not_achieved_and_unevaluable_precedence() -> None:
     assert not_achieved.overall.end_availability == 1.0
 
     unknown_entity = completed_entity("e1", seq_base=0, status=None)
-    unevaluable = evaluate_simulation(
+    unknown_status_available = evaluate_simulation(
         process,
         reliability,
         make_result(process, reliability, [unknown_entity], []),
@@ -284,8 +292,9 @@ def test_targets_achieved_not_achieved_and_unevaluable_precedence() -> None:
             overall_reliability_min=0.9, end_availability_min=0.9
         ),
     )
-    assert unevaluable.target_status == "unevaluable"
-    assert unevaluable.overall.end_availability is None
+    assert unknown_status_available.target_status == "achieved"
+    assert unknown_status_available.overall.end_availability == 1.0
+    assert unknown_status_available.overall.unknown_end_count == 1
 
     failed_and_unknown = completed_entity("e1", seq_base=0, status=None)
     failed_and_unknown.ever_failed = True
@@ -299,6 +308,174 @@ def test_targets_achieved_not_achieved_and_unevaluable_precedence() -> None:
         ),
     )
     assert mixed.target_status == "not_achieved"
+    assert mixed.overall.end_availability == 1.0
+
+
+def test_end_availability_snapshot_counts_and_deduplicates_repairing() -> None:
+    process = make_process()
+    reliability = make_reliability(process, lam=0.0)
+    entities = []
+    for index in range(52):
+        entities.append(
+            entity(
+                f"available_{index:03d}",
+                final_node_id="duty_task",
+                status=None,
+                completed=False,
+            )
+        )
+    for index in range(33):
+        failed = entity(
+            f"failed_{index:03d}",
+            final_node_id="duty_task",
+            status=None,
+            currently_failed=True,
+            completed=False,
+            failure_count=1,
+            ever_failed=True,
+            node_visits={"duty_task": 1},
+        )
+        failed.failure_records.append(
+            FailureRecord(
+                failure_time=10.0,
+                node_id="duty_task",
+                detected=True,
+                detection_time=20.0,
+            )
+        )
+        entities.append(failed)
+    for index in range(15):
+        entity_id = f"repairing_{index:03d}"
+        repairing = entity(
+            entity_id,
+            final_node_id="repair_duty",
+            status=None,
+            currently_failed=True,
+            completed=False,
+            failure_count=1,
+            ever_failed=True,
+            node_visits={"duty_task": 1, "repair_duty": 1},
+            history=[ev(0, 99, "repair_started", entity_id, "repair_duty")],
+        )
+        repairing.failure_records.append(
+            FailureRecord(
+                failure_time=10.0,
+                node_id="duty_task",
+                detected=True,
+                detection_time=20.0,
+                repair_start_time=99.0,
+            )
+        )
+        entities.append(repairing)
+    result = make_result(
+        process,
+        reliability,
+        entities,
+        [],
+        entity_count=100,
+        simulation_end=100.0,
+    )
+
+    not_achieved = evaluate_simulation(
+        process,
+        reliability,
+        result,
+        targets=EvaluationTargets(end_availability_min=0.8),
+    )
+    overall = not_achieved.overall
+    assert overall.end_available_count == 52
+    assert overall.end_unavailable_count == 48
+    assert overall.end_failed_count == 48
+    assert overall.end_repairing_count == 15
+    assert overall.end_availability == 0.52
+    assert overall.end_availability_basis == "simulation_end_snapshot"
+    assert overall.availability_evaluable is True
+    assert overall.good_end_count == 0
+    assert overall.bad_end_count == 48
+    assert overall.unknown_end_count == 52
+    assert overall.observed_good_end_fraction == 0.0
+    end_target = next(
+        item for item in not_achieved.targets if item.metric == "end_availability"
+    )
+    assert end_target.status == "not_achieved"
+    assert end_target.actual == 0.52
+
+    achieved = evaluate_simulation(
+        process,
+        reliability,
+        result,
+        targets=EvaluationTargets(end_availability_min=0.5),
+    )
+    achieved_target = next(
+        item for item in achieved.targets if item.metric == "end_availability"
+    )
+    assert achieved_target.status == "achieved"
+
+    not_configured = evaluate_simulation(process, reliability, result)
+    unconfigured_target = next(
+        item
+        for item in not_configured.targets
+        if item.metric == "end_availability"
+    )
+    assert unconfigured_target.status == "not_configured"
+
+
+def test_repairing_without_detection_is_not_confirmed_unavailable() -> None:
+    process = make_process()
+    reliability = make_reliability(process, lam=0.0)
+    repairing = entity(
+        "e1",
+        final_node_id="repair",
+        status=None,
+        currently_failed=False,
+        completed=False,
+        repair_count=0,
+        node_visits={"repair": 1},
+        history=[ev(0, 5, "repair_started", "e1", "repair")],
+    )
+    evaluation = evaluate_simulation(
+        process,
+        reliability,
+        make_result(process, reliability, [repairing], []),
+    )
+    overall = evaluation.overall
+    # repair_started alone must not substitute for detection confirmation.
+    assert overall.end_available_count == 1
+    assert overall.end_unavailable_count == 0
+    assert overall.end_failed_count == 0
+    assert overall.end_repairing_count == 0
+    assert overall.end_availability == 1.0
+    entity_result = evaluation.entities[0]
+    assert entity_result.end_available is True
+    assert entity_result.end_unavailable_reason is None
+
+
+def test_undetected_current_failure_is_available_at_end() -> None:
+    process = make_process()
+    reliability = make_reliability(process, lam=0.0)
+    failed = entity(
+        "e1",
+        final_node_id="duty_task",
+        status=None,
+        currently_failed=True,
+        completed=False,
+        failure_count=1,
+        ever_failed=True,
+        node_visits={"duty_task": 1},
+    )
+    evaluation = evaluate_simulation(
+        process,
+        reliability,
+        make_result(process, reliability, [failed], []),
+    )
+    overall = evaluation.overall
+    assert overall.overall_reliability == 0.0
+    assert overall.end_availability == 1.0
+    assert overall.end_available_count == 1
+    assert overall.end_unavailable_count == 0
+    assert overall.end_failed_count == 0
+    assert overall.end_repairing_count == 0
+    assert evaluation.entities[0].end_unavailable_reason is None
 
 
 def test_small_sample_does_not_change_metrics() -> None:
