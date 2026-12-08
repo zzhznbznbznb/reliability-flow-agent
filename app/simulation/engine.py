@@ -156,7 +156,10 @@ class _EntityRuntime:
     repair_active: bool = False
     repair_start_recorded: bool = False
     test_detected: bool = False
+    # Storage and duty stages share this clock; independent stages use
+    # ``stage_isolated_exposure`` keyed by their own block id.
     stage_shared_exposure: float = 0.0
+    stage_isolated_exposure: dict[str, float] = field(default_factory=dict)
     stage_exit_after_repair: set[str] = field(default_factory=set)
     failure_records: list[FailureRecord] = field(default_factory=list)
     test_records: list[TestRecord] = field(default_factory=list)
@@ -209,6 +212,20 @@ def _is_repair_node(node: ProcessNode) -> bool:
 
 def _is_duty_stage(node: ProcessNode) -> bool:
     return "值班" in node.name or "duty" in node.id.lower()
+
+
+def _is_storage_stage(node: ProcessNode) -> bool:
+    return "贮存" in node.name or "storage" in node.id.lower()
+
+
+def _uses_shared_stage_exposure(node: ProcessNode) -> bool:
+    """Storage and duty stages deliberately share one cumulative exposure.
+
+    Any other stage subprocess keeps its own cumulative exposure so that it can
+    never inherit the age of an unrelated stage.
+    """
+
+    return _is_storage_stage(node) or _is_duty_stage(node)
 
 
 def _iter_subflow_nodes(node: ProcessNode) -> list[ProcessNode]:
@@ -1456,6 +1473,31 @@ class SimulationRuntime:
                 stack.append(edge.target)
         return False
 
+    def _stage_uses_shared_exposure(self, block_id: str) -> bool:
+        block = self.node_by_id.get(block_id)
+        if block is None:
+            # Unknown host: fall back to the historical shared behaviour.
+            return True
+        return _uses_shared_stage_exposure(block)
+
+    def _stage_exposure_value(
+        self, entity: _EntityRuntime, block_id: str
+    ) -> float:
+        if self._stage_uses_shared_exposure(block_id):
+            return float(entity.stage_shared_exposure)
+        return float(entity.stage_isolated_exposure.get(block_id, 0.0))
+
+    def _set_stage_exposure_value(
+        self,
+        entity: _EntityRuntime,
+        block_id: str,
+        value: float,
+    ) -> None:
+        if self._stage_uses_shared_exposure(block_id):
+            entity.stage_shared_exposure = float(value)
+        else:
+            entity.stage_isolated_exposure[block_id] = float(value)
+
     def _reset_shared_failure_exposure(
         self,
         entity: _EntityRuntime,
@@ -1465,18 +1507,29 @@ class SimulationRuntime:
         source: str,
     ) -> None:
         lifecycle = self.stage_lifecycle_by_repair.get(node.id)
-        previous_exposure = entity.stage_shared_exposure
-        entity.stage_shared_exposure = 0.0
+        block_id = lifecycle.block_id if lifecycle else None
+        if block_id is not None and not self._stage_uses_shared_exposure(
+            block_id
+        ):
+            previous_exposure = float(
+                entity.stage_isolated_exposure.get(block_id, 0.0)
+            )
+            entity.stage_isolated_exposure[block_id] = 0.0
+            scope = "isolated"
+        else:
+            previous_exposure = entity.stage_shared_exposure
+            entity.stage_shared_exposure = 0.0
+            scope = "shared"
         self._record(
             entity,
             "stage_exposure_reset",
             time,
             node.id,
             {
-                "block_id": lifecycle.block_id if lifecycle else None,
+                "block_id": block_id,
                 "previous_exposure": previous_exposure,
                 "source": source,
-                "scope": "shared",
+                "scope": scope,
             },
         )
 
@@ -1690,7 +1743,7 @@ class SimulationRuntime:
         )
         step = float(self.config.reliability_step_effective)
         start_time = entity.node_enter_time
-        exposure_start = float(entity.stage_shared_exposure)
+        exposure_start = self._stage_exposure_value(entity, host_node_id)
         elapsed = exposure_start
         visit_elapsed = 0.0
         step_index = 0
@@ -1811,7 +1864,7 @@ class SimulationRuntime:
                 "partial": partial,
             },
         )
-        entity.stage_shared_exposure = elapsed
+        self._set_stage_exposure_value(entity, host_node_id, elapsed)
         if failure_time is not None:
             self._register_failure(
                 entity,
