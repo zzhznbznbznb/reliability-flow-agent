@@ -9,7 +9,10 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from app.domain.process_ir import ProcessDocument, StatusDefinition
-from app.domain.reliability_ir import ReliabilityDocument
+from app.domain.reliability_ir import (
+    ReliabilityDocument,
+    lambda_unit_for_simulation_unit,
+)
 from app.evaluation.models import (
     METRIC_SEMANTICS_VERSION,
     EntityMetrics,
@@ -26,8 +29,10 @@ from app.evaluation.models import (
     TargetStatus,
     TestMetrics,
 )
+from app.simulation.config import convert_time
 from app.simulation.models import (
     EntitySimulationResult,
+    RUNTIME_SEMANTIC_VERSION,
     ReliabilitySample,
     SimulationResult,
 )
@@ -59,11 +64,27 @@ def _first_stage_task_id(node) -> str | None:
             return nested
     return None
 
+def _config_distribution(config_item) -> str:
+    return getattr(config_item, "distribution", "exponential")
+
+
+def _config_eta(config_item, simulation_unit: str) -> float | None:
+    if getattr(config_item, "eta", None) is None:
+        return None
+    unit = (
+        getattr(config_item, "eta_unit", None)
+        or getattr(config_item, "lambda_unit", "per_day")
+    )
+    return convert_time(
+        float(config_item.eta), unit.removeprefix("per_"), simulation_unit
+    )
+
+
 
 _LIMITATIONS = [
     "单次仿真经验指标，不提供统计置信区间。",
-    "阶段节点按 p_k=1-exp(-λ×elapsed_time) 逐时间步抽取；"
-    "单次阶段访问的生存概率是各步 R(t) 的乘积，与单次 exp(-λT) 不同。",
+    "阶段节点按时间步条件故障概率抽样，指数与 Weibull 共用贮存/值班累计暴露时间。",
+    "阶段访问生存概率使用共享累计年龄和对应分布参数计算。",
     "阶段节点的设备理论生存概率按该设备实际经历的阶段访问序列相乘；"
     "访问序列本身受故障结果影响，因此不是前瞻性的系统可靠度。",
     "阶段节点的联合理论无故障概率未输出，因为实际访问序列依赖故障结果，"
@@ -95,23 +116,34 @@ def _canonical_number(value: float) -> int | float:
 def compute_reliability_hash(reliability: ReliabilityDocument) -> str:
     nodes = []
     for config in sorted(reliability.nodes, key=lambda item: item.node_id):
-        nodes.append(
-            {
-                "node_id": config.node_id,
-                "participates": bool(config.participates),
-                "distribution": config.distribution,
-                "module_type": getattr(config, "module_type", "activity"),
-                "stage_task_id": getattr(config, "stage_task_id", None),
-                "detection_rate": getattr(config, "detection_rate", None),
-                "test_time": getattr(config, "test_time", None),
-                "lambda": (
-                    None
-                    if config.lambda_per_day is None
-                    else _canonical_number(config.lambda_per_day)
-                ),
-                "lambda_unit": config.lambda_unit,
-            }
-        )
+        payload = {
+            "node_id": config.node_id,
+            "participates": bool(config.participates),
+            "distribution": config.distribution,
+            "module_type": getattr(config, "module_type", "activity"),
+            "stage_task_id": getattr(config, "stage_task_id", None),
+            "detection_rate": getattr(config, "detection_rate", None),
+            "test_time": getattr(config, "test_time", None),
+            "lambda": (
+                None
+                if config.lambda_per_day is None
+                else _canonical_number(config.lambda_per_day)
+            ),
+            "lambda_unit": config.lambda_unit,
+        }
+        if config.distribution == "weibull":
+            payload["beta"] = (
+                None
+                if config.beta is None
+                else _canonical_number(config.beta)
+            )
+            payload["eta"] = (
+                None
+                if config.eta is None
+                else _canonical_number(config.eta)
+            )
+            payload["eta_unit"] = config.eta_unit
+        nodes.append(payload)
     payload = {
         "schema_version": reliability.schema_version,
         "nodes": nodes,
@@ -343,17 +375,27 @@ def _stage_duration_survival(
     lam: float,
     duration: float | None,
     step: float,
+    *,
+    distribution: str = "exponential",
+    beta: float | None = None,
+    eta: float | None = None,
+    start_age: float = 0.0,
 ) -> float:
-    if lam <= 0:
-        return 1.0
     if duration is None or duration <= 0:
         return 1.0
-    step_value = step if step > 0 else 1.0
-    steps = max(1, math.ceil(duration / step_value - 1e-12))
-    elapsed_sum = sum(
-        min(index * step_value, duration) for index in range(1, steps + 1)
-    )
-    return math.exp(-lam * elapsed_sum)
+    if distribution == "weibull":
+        if beta is None or eta is None or beta <= 0 or eta <= 0:
+            return 1.0
+        exponent_start = (
+            0.0
+            if start_age <= 0
+            else (start_age / eta) ** beta
+        )
+        exponent_end = ((start_age + duration) / eta) ** beta
+        return math.exp(-max(0.0, exponent_end - exponent_start))
+    if lam <= 0:
+        return 1.0
+    return math.exp(-lam * duration)
 
 
 def _stage_visit_survival(
@@ -361,20 +403,79 @@ def _stage_visit_survival(
     lam: float,
     planned_duration: float | None,
     step: float,
+    *,
+    distribution: str = "exponential",
+    beta: float | None = None,
+    eta: float | None = None,
+    start_age: float = 0.0,
 ) -> float:
-    if lam <= 0:
-        return 1.0
-    cumulative_values = [
-        float(sample.cumulative_exposure)
+    probabilities = [
+        float(sample.step_failure_probability)
         for sample in samples
-        if sample.cumulative_exposure is not None
+        if sample.step_failure_probability is not None
     ]
-    if cumulative_values:
-        return math.exp(-lam * sum(cumulative_values))
+    if probabilities:
+        survival = 1.0
+        for probability in probabilities:
+            survival *= max(0.0, 1.0 - probability)
+        return survival
+    if distribution == "exponential":
+        cumulative_values = [
+            float(sample.cumulative_exposure)
+            for sample in samples
+            if sample.cumulative_exposure is not None
+        ]
+        if cumulative_values:
+            return math.exp(-lam * sum(cumulative_values))
     duration = planned_duration
     if duration is None or duration <= 0:
         duration = sum(float(sample.exposure_time) for sample in samples)
-    return _stage_duration_survival(lam, duration, step)
+    return _stage_duration_survival(
+        lam,
+        duration,
+        step,
+        distribution=distribution,
+        beta=beta,
+        eta=eta,
+        start_age=start_age,
+    )
+
+
+def _stage_cumulative_visit_survival(
+    samples: list[ReliabilitySample],
+    lam: float,
+    *,
+    distribution: str = "exponential",
+    beta: float | None = None,
+    eta: float | None = None,
+) -> float:
+    """Survival for the user-defined cumulative-exposure sampler.
+
+    Every step stores ``P_fail(t_k) = 1 - exp(-lambda * t_k)`` for the
+    exponential model, where ``t_k`` is the shared cumulative exposure. The
+    probability of surviving the visit is the product of the per-step survival
+    probabilities.
+    """
+
+    survival = 1.0
+    for sample in samples:
+        probability = sample.step_failure_probability
+        if probability is None:
+            cumulative = sample.cumulative_exposure
+            if cumulative is None:
+                continue
+            if distribution == "weibull":
+                if beta is None or eta is None or beta <= 0 or eta <= 0:
+                    continue
+                probability = 1.0 - math.exp(
+                    -((float(cumulative) / eta) ** beta)
+                )
+            else:
+                if lam <= 0:
+                    continue
+                probability = 1.0 - math.exp(-lam * float(cumulative))
+        survival *= max(0.0, 1.0 - float(probability))
+    return survival
 
 
 def _repair_activity(
@@ -839,19 +940,53 @@ def evaluate_simulation(
             continue
 
         lam = float(config_item.lambda_per_day or 0.0)
+        distribution = _config_distribution(config_item)
+        configured_eta = _config_eta(config_item, result.simulation_unit)
         samples = samples_by_node.get(config_item.node_id, [])
         for sample in samples:
-            if not math.isclose(
-                sample.lambda_per_day, lam, rel_tol=1e-12, abs_tol=1e-12
-            ):
+            sample_distribution = getattr(
+                sample, "distribution", "exponential"
+            )
+            mismatch = sample_distribution != distribution
+            if not mismatch and distribution == "exponential":
+                mismatch = not math.isclose(
+                    sample.lambda_per_day or 0.0,
+                    lam,
+                    rel_tol=1e-12,
+                    abs_tol=1e-12,
+                )
+            elif not mismatch:
+                mismatch = (
+                    sample.beta is None
+                    or sample.eta is None
+                    or not math.isclose(
+                        sample.beta,
+                        float(config_item.beta),
+                        rel_tol=1e-12,
+                        abs_tol=1e-12,
+                    )
+                    or not math.isclose(
+                        sample.eta,
+                        configured_eta or 0.0,
+                        rel_tol=1e-9,
+                        abs_tol=1e-9,
+                    )
+                )
+            if mismatch:
                 warn(
-                    "reliability_lambda_mismatch",
+                    "reliability_distribution_mismatch",
                     "node",
-                    "可靠性抽样中的 lambda 与当前 Reliability IR 不一致。",
+                    "可靠性抽样分布参数与当前 Reliability IR 不一致。",
                     node_id=config_item.node_id,
                     details={
+                        "sample_distribution": sample_distribution,
+                        "configured_distribution": distribution,
                         "sample_lambda": sample.lambda_per_day,
                         "configured_lambda": lam,
+                        "sample_beta": sample.beta,
+                        "sample_eta": sample.eta,
+                        "configured_beta": config_item.beta,
+                        "configured_eta": configured_eta,
                     },
                 )
                 break
@@ -885,12 +1020,13 @@ def evaluate_simulation(
         failure_count = sum(failure_by_entity.values())
         sample_count = len(samples)
         stage_visit_survival_by_entity: dict[str, list[float]] = {}
+        stage_theoretical_unknown_entities: list[str] = []
         if module_type == "stage":
             step = float(result.reliability_step_effective or 0.0)
             if step <= 0:
                 step = _infer_step(samples)
             stage_visit_durations_by_entity: dict[
-                str, list[tuple[float | None, float]]
+                str, list[tuple[float | None, float, float | None]]
             ] = {}
             for event in result.events:
                 if (
@@ -901,43 +1037,175 @@ def evaluate_simulation(
                 event_data = event.data or {}
                 duration = event_data.get("duration")
                 event_step = event_data.get("step")
+                exposure_start = event_data.get("exposure_start")
                 stage_visit_durations_by_entity.setdefault(
                     event.entity_id, []
                 ).append(
                     (
                         float(duration) if _finite(duration) else None,
                         float(event_step) if _finite(event_step) else step,
+                        float(exposure_start)
+                        if _finite(exposure_start)
+                        else None,
                     )
                 )
             stage_entity_ids = set(samples_by_entity) | set(
                 stage_visit_durations_by_entity
             )
+            cumulative_stage_semantics = (
+                result.runtime_semantic_version == RUNTIME_SEMANTIC_VERSION
+            )
+            legacy_stage_semantics = (
+                result.runtime_semantic_version
+                not in {RUNTIME_SEMANTIC_VERSION, "stepwise-conditional/1.0"}
+            )
             for entity_id in stage_entity_ids:
+                if cumulative_stage_semantics:
+                    visits = _group_stage_visits(
+                        samples_by_entity.get(entity_id, [])
+                    )
+                    if visits:
+                        stage_visit_survival_by_entity[entity_id] = [
+                            _stage_cumulative_visit_survival(
+                                visit,
+                                lam,
+                                distribution=_config_distribution(
+                                    config_item
+                                ),
+                                beta=config_item.beta,
+                                eta=_config_eta(
+                                    config_item, result.simulation_unit
+                                ),
+                            )
+                            for visit in visits
+                        ]
+                    else:
+                        stage_theoretical_unknown_entities.append(entity_id)
+                    continue
+                if legacy_stage_semantics:
+                    visits = _group_stage_visits(
+                        samples_by_entity.get(entity_id, [])
+                    )
+                    if visits:
+                        stage_visit_survival_by_entity[entity_id] = [
+                            _stage_visit_survival(
+                                visit,
+                                lam,
+                                planned_duration,
+                                step,
+                                distribution=_config_distribution(
+                                    config_item
+                                ),
+                                beta=config_item.beta,
+                                eta=_config_eta(
+                                    config_item, result.simulation_unit
+                                ),
+                            )
+                            for visit in visits
+                        ]
+                    else:
+                        stage_theoretical_unknown_entities.append(entity_id)
+                    continue
+
+                event_visits = stage_visit_durations_by_entity.get(entity_id)
+                if event_visits:
+                    survivals: list[float] = []
+                    valid = True
+                    for duration, visit_step, visit_start in event_visits:
+                        effective_duration = (
+                            duration
+                            if duration is not None
+                            else planned_duration
+                        )
+                        if (
+                            visit_start is None
+                            or effective_duration is None
+                            or effective_duration <= 0
+                        ):
+                            valid = False
+                            break
+                        survivals.append(
+                            _stage_duration_survival(
+                                lam,
+                                effective_duration,
+                                visit_step,
+                                distribution=_config_distribution(
+                                    config_item
+                                ),
+                                beta=config_item.beta,
+                                eta=_config_eta(
+                                    config_item, result.simulation_unit
+                                ),
+                                start_age=visit_start,
+                            )
+                        )
+                    if valid:
+                        stage_visit_survival_by_entity[entity_id] = survivals
+                    else:
+                        stage_theoretical_unknown_entities.append(entity_id)
+                    continue
+
                 visits = _group_stage_visits(
                     samples_by_entity.get(entity_id, [])
                 )
-                if visits:
-                    stage_visit_survival_by_entity[entity_id] = [
-                        _stage_visit_survival(
-                            visit, lam, planned_duration, step
-                        )
-                        for visit in visits
-                    ]
+                if not visits:
+                    stage_theoretical_unknown_entities.append(entity_id)
                     continue
-                visit_durations = stage_visit_durations_by_entity.get(
-                    entity_id
-                )
-                if visit_durations:
-                    stage_visit_survival_by_entity[entity_id] = [
+                survivals = []
+                valid = True
+                for visit in visits:
+                    first = visit[0]
+                    start_age = None
+                    if (
+                        first.cumulative_exposure is not None
+                        and first.exposure_time is not None
+                    ):
+                        start_age = (
+                            float(first.cumulative_exposure)
+                            - float(first.exposure_time)
+                        )
+                    effective_duration = planned_duration
+                    if effective_duration is None:
+                        effective_duration = sum(
+                            float(sample.exposure_time) for sample in visit
+                        )
+                    if (
+                        start_age is None
+                        or effective_duration is None
+                        or effective_duration <= 0
+                    ):
+                        valid = False
+                        break
+                    survivals.append(
                         _stage_duration_survival(
                             lam,
-                            duration
-                            if duration is not None
-                            else planned_duration,
-                            visit_step,
+                            effective_duration,
+                            step,
+                            distribution=_config_distribution(config_item),
+                            beta=config_item.beta,
+                            eta=_config_eta(
+                                config_item, result.simulation_unit
+                            ),
+                            start_age=start_age,
                         )
-                        for duration, visit_step in visit_durations
-                    ]
+                    )
+                if valid:
+                    stage_visit_survival_by_entity[entity_id] = survivals
+                else:
+                    stage_theoretical_unknown_entities.append(entity_id)
+            if stage_theoretical_unknown_entities:
+                warn(
+                    "stage_theoretical_start_age_unknown",
+                    "node",
+                    (
+                        "无法从阶段样本或事件恢复共享累计起始年龄，"
+                        "该节点的阶段理论可靠度已标记为不可用。"
+                    ),
+                    node_id=config_item.node_id,
+                    details={
+                        "entity_ids": stage_theoretical_unknown_entities,
+                    },
+                )
 
         actual_incomplete_entities: list[str] = []
         for entity in entities:
@@ -1072,7 +1340,18 @@ def evaluate_simulation(
             node_id=config_item.node_id,
             node_name=process_node.name,
             scope_path=process_node_scope.get(config_item.node_id, []),
-            lambda_per_day=lam,
+            lambda_per_day=(
+                lam if _config_distribution(config_item) == "exponential"
+                else None
+            ),
+            distribution=_config_distribution(config_item),
+            beta=config_item.beta,
+            eta=_config_eta(config_item, result.simulation_unit),
+            eta_unit=(
+                lambda_unit_for_simulation_unit(result.simulation_unit)
+                if _config_distribution(config_item) == "weibull"
+                else None
+            ),
             lambda_unit=config_item.lambda_unit,
             module_type=(
                 "stage" if module_type == "stage" else "activity"

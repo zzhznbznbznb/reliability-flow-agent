@@ -70,31 +70,79 @@ def build_parameter_catalog(
         if node is None:
             continue
         module_type = _module_type(config)
+        distribution = getattr(config, "distribution", "exponential")
         if module_type == "stage" and node.type == "subprocess":
-            result.append(
-                OptimizationParameterDefinition(
-                    parameter_id=f"stage_lambda:{node.id}",
-                    parameter_type="stage_lambda",
-                    node_id=node.id,
-                    node_name=node.name,
-                    source="reliability_ir",
-                    current_value=config.lambda_per_day,
-                    unit=config.lambda_unit,
-                    optimizable=(
-                        config.lambda_per_day is not None
-                        and config.lambda_per_day > 0
-                    ),
-                    reason=(
-                        None
-                        if (
+            if distribution == "weibull":
+                # Weibull stages expose their own shape/scale parameters. They
+                # must never produce a lambda parameter, and each stage node
+                # keeps its own independent beta/eta entries.
+                beta = config.beta
+                result.append(
+                    OptimizationParameterDefinition(
+                        parameter_id=f"stage_weibull_beta:{node.id}",
+                        parameter_type="stage_weibull_beta",
+                        node_id=node.id,
+                        node_name=node.name,
+                        source="reliability_ir",
+                        current_value=beta,
+                        unit=None,
+                        optimizable=(
+                            beta is not None and beta > 0
+                        ),
+                        reason=(
+                            None
+                            if (beta is not None and beta > 0)
+                            else "Weibull 形状参数 β 必须大于 0"
+                        ),
+                        order_index=len(result),
+                    )
+                )
+                eta = config.eta
+                result.append(
+                    OptimizationParameterDefinition(
+                        parameter_id=f"stage_weibull_eta:{node.id}",
+                        parameter_type="stage_weibull_eta",
+                        node_id=node.id,
+                        node_name=node.name,
+                        source="reliability_ir",
+                        current_value=eta,
+                        unit=config.eta_unit,
+                        optimizable=(
+                            eta is not None and eta > 0
+                        ),
+                        reason=(
+                            None
+                            if (eta is not None and eta > 0)
+                            else "Weibull 尺度参数 η 必须大于 0"
+                        ),
+                        order_index=len(result),
+                    )
+                )
+            else:
+                result.append(
+                    OptimizationParameterDefinition(
+                        parameter_id=f"stage_lambda:{node.id}",
+                        parameter_type="stage_lambda",
+                        node_id=node.id,
+                        node_name=node.name,
+                        source="reliability_ir",
+                        current_value=config.lambda_per_day,
+                        unit=config.lambda_unit,
+                        optimizable=(
                             config.lambda_per_day is not None
                             and config.lambda_per_day > 0
-                        )
-                        else "阶段节点故障率 λ 必须大于 0"
-                    ),
-                    order_index=len(result),
+                        ),
+                        reason=(
+                            None
+                            if (
+                                config.lambda_per_day is not None
+                                and config.lambda_per_day > 0
+                            )
+                            else "阶段节点故障率 λ 必须大于 0"
+                        ),
+                        order_index=len(result),
+                    )
                 )
-            )
         elif module_type == "test" and node.type == "task":
             result.append(
                 OptimizationParameterDefinition(
@@ -179,6 +227,20 @@ def resolve_selected_parameters(
                     ),
                     field=item.parameter_id,
                 )
+        elif definition.parameter_type == "stage_weibull_beta":
+            if value <= 0:
+                raise OptimizationParameterError(
+                    "invalid_weibull_beta",
+                    "Weibull 形状参数 β 必须严格大于 0",
+                    field=item.parameter_id,
+                )
+        elif definition.parameter_type == "stage_weibull_eta":
+            if value <= 0:
+                raise OptimizationParameterError(
+                    "invalid_weibull_eta",
+                    "Weibull 尺度参数 η 必须严格大于 0",
+                    field=item.parameter_id,
+                )
         elif definition.parameter_type == "detection_rate":
             if value < 0 or value > 1:
                 raise OptimizationParameterError(
@@ -251,6 +313,24 @@ def apply_parameters(
                     field=item.parameter_id,
                 )
             config.lambda_per_day = float(item.value)
+        elif item.parameter_type == "stage_weibull_beta":
+            config = config_by_node.get(item.node_id)
+            if config is None:
+                raise OptimizationParameterError(
+                    "parameter_node_missing",
+                    f"Reliability IR 缺少节点 {item.node_id}",
+                    field=item.parameter_id,
+                )
+            config.beta = float(item.value)
+        elif item.parameter_type == "stage_weibull_eta":
+            config = config_by_node.get(item.node_id)
+            if config is None:
+                raise OptimizationParameterError(
+                    "parameter_node_missing",
+                    f"Reliability IR 缺少节点 {item.node_id}",
+                    field=item.parameter_id,
+                )
+            config.eta = float(item.value)
         elif item.parameter_type == "detection_rate":
             config = config_by_node.get(item.node_id)
             if config is None:
@@ -294,7 +374,9 @@ def validate_candidate(
     *,
     simulation_unit: str,
 ) -> None:
-    process_result = validate_process(_process_spec(process))
+    process_result = validate_process(
+        _process_spec(process), reliability=reliability
+    )
     if not process_result.valid:
         raise OptimizationParameterError(
             "invalid_candidate_process",

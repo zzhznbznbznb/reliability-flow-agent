@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import math
@@ -140,7 +140,7 @@ def test_runtime_default_step_is_one_day_for_each_unit(
 def test_stepwise_sampling_semantics_are_preserved() -> None:
     result = _run(unit="day", step=1.0, step_unit="day", entities=1)
     assert result.reliability_sampling_mode == "stepwise"
-    assert result.runtime_semantic_version == "stepwise-detection/1.0"
+    assert result.runtime_semantic_version == "stepwise-cumulative/2.0"
     stage_samples = [
         sample
         for sample in result.reliability_samples
@@ -281,3 +281,4 @@ def test_simulation_result_without_step_trace_fields_still_loads() -> None:
     assert restored.reliability_step_unit_source is None
     assert restored.reliability_step_effective is None
     assert restored.warnings == []
+

@@ -139,7 +139,8 @@ def explain_node(result: EvaluationResult, node_id: str) -> str:
         lines.append(
             "设备平均理论生存概率 = "
             f"{_number(node.mean_entity_theoretical_reliability)}；"
-            "阶段节点按 p_k=1-exp(-λ×elapsed_time) 逐步模型，"
+            "阶段节点按运行时记录的逐步累计暴露故障概率 "
+            "p_k=1-exp(-λ×当期累计暴露时间) 抽样，"
             "将每台设备各次阶段访问的完整访问生存概率相乘后求平均；"
             "partial 访问使用截至仿真结束的观测暴露。"
         )

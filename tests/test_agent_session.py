@@ -142,6 +142,21 @@ def test_prompt_context_includes_current_model_and_proposal_only() -> None:
     assert "[user request]" in prompt
 
 
+def test_new_flow_prompt_does_not_inject_old_process_spec() -> None:
+    context = {
+        "mode": "new",
+        "current_process": None,
+        "dirty": False,
+        "latest_version": 0,
+        "viewing_version": None,
+        "reliability": None,
+    }
+    prompt = build_agent_prompt("新建一个运输与装舰流程", context)
+    assert "[user request]" in prompt
+    assert "current_process_spec_json" not in prompt
+    assert "current_reliability_json" not in prompt
+
+
 def test_session_maps_text_tool_and_process_ir_events(tmp_path) -> None:
     async def run():
         settings = _settings(tmp_path)

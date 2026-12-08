@@ -134,7 +134,7 @@ def test_runtime_takes_all_configured_normal_and_fault_branches() -> None:
         process,
         reliability,
         SimulationConfig(
-            entity_count=6,
+            entity_count=20,
             simulation_start=0,
             simulation_end=150,
             random_seed=0,

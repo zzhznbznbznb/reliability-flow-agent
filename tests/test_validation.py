@@ -62,16 +62,31 @@ def test_end_reference_errors_are_reported() -> None:
     assert "end_node_not_listed" in codes
 
 
-def test_duration_rules_are_enforced() -> None:
+def test_ordinary_task_duration_is_optional() -> None:
     data = minimal_process_dict()
     data["nodes"][1]["duration"] = None
-    codes = issue_codes(validate_process(spec_from(data)).issues)
-    assert "missing_duration" in codes
+    result = validate_process(spec_from(data))
+    codes = issue_codes(result.issues)
+    assert "missing_duration" not in codes
+    assert result.config_pending is False
+    assert result.simulation_ready is True
 
     data = minimal_process_dict()
     data["nodes"][0]["duration"] = 0
     codes = issue_codes(validate_process(spec_from(data)).issues)
     assert "duration_not_allowed" in codes
+
+
+def test_repair_duration_is_required() -> None:
+    data = minimal_process_dict()
+    data["nodes"][1]["name"] = "维修"
+    data["nodes"][1]["id"] = "repair"
+    data["nodes"][1]["duration"] = None
+    data["edges"][0]["from"] = "start"
+    data["edges"][0]["to"] = "repair"
+    data["edges"][1]["from"] = "repair"
+    codes = issue_codes(validate_process(spec_from(data)).issues)
+    assert "missing_duration" in codes
 
 
 def test_decision_branch_rules_are_enforced() -> None:

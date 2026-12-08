@@ -711,14 +711,18 @@ class AgentSession:
                         validation, coverage = apply_coverage(
                             validation, analysis, parsed
                         )
-                        task.process_ir = spec
+                        blocked = bool(
+                            analysis is not None
+                            and analysis.blocking_ambiguities
+                        )
+                        task.process_ir = None if blocked else spec
                         task.process_validation = validation
                         task.requirement_coverage = (
                             coverage.model_dump(mode="json")
                             if coverage is not None
                             else None
                         )
-                        self.candidate_process_ir = spec
+                        self.candidate_process_ir = None if blocked else spec
                         self.process_validation = validation
                         self.requirement_coverage = task.requirement_coverage
                         self.emit(
@@ -726,23 +730,25 @@ class AgentSession:
                             {
                                 "model": "process_ir",
                                 "validation": validation,
+                                "blocked": blocked,
                             },
                             task_id=task.task_id,
                         )
-                        self.emit(
-                            "process_ir",
-                            {
-                                "spec": spec,
-                                "validation": validation,
-                                "requirement_coverage": task.requirement_coverage,
-                                "base_process_id": (
-                                    task.context or {}
-                                    .get("current_process", {})
-                                    .get("process_id")
-                                ),
-                            },
-                            task_id=task.task_id,
-                        )
+                        if not blocked:
+                            self.emit(
+                                "process_ir",
+                                {
+                                    "spec": spec,
+                                    "validation": validation,
+                                    "requirement_coverage": task.requirement_coverage,
+                                    "base_process_id": (
+                                        task.context or {}
+                                        .get("current_process", {})
+                                        .get("process_id")
+                                    ),
+                                },
+                                task_id=task.task_id,
+                            )
                 if tool_name == "validate_reliability_model" and isinstance(
                     args, dict
                 ):

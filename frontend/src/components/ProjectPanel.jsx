@@ -20,9 +20,12 @@ export default function ProjectPanel({
   contentHash,
   validationState,
   versions = [],
+  processes = [],
   latestVersion,
   viewingVersion,
   onVersionChange,
+  onOpenProcess,
+  onNewProcess,
   onReload,
   onOpenSimulation,
   simulationOpen,
@@ -97,6 +100,14 @@ export default function ProjectPanel({
           <button
             type="button"
             className="button compact"
+            onClick={onNewProcess}
+            disabled={busy}
+          >
+            新建流程图
+          </button>
+          <button
+            type="button"
+            className="button compact"
             onClick={onValidate}
             disabled={validating || busy}
           >
@@ -124,6 +135,31 @@ export default function ProjectPanel({
             {simulationOpen ? "仿真面板已打开" : "仿真面板"}
           </button>
         </div>
+      </div>
+
+      <div className="project-process-switcher">
+        <div className="field">
+          <label htmlFor="active-process">当前流程</label>
+          <select
+            id="active-process"
+            value={processId || ""}
+            onChange={(event) => {
+              const nextId = event.target.value;
+              if (nextId && onOpenProcess) onOpenProcess(nextId);
+            }}
+            disabled={busy || processes.length === 0}
+          >
+            {!processId && <option value="">未保存的新流程</option>}
+            {processes.map((item) => (
+              <option key={item.process_id} value={item.process_id}>
+                {item.name || item.process_id} · v{item.latest_version}
+              </option>
+            ))}
+          </select>
+        </div>
+        <p className="help">
+          切换流程会加载该流程自己的 Process IR、Reliability IR 和实验记录；新建流程图从空白画布开始。
+        </p>
       </div>
 
       <div className="project-grid project-grid-all">

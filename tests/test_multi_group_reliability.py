@@ -106,7 +106,7 @@ def test_detection_rate_controls_detection_frequency_not_failure_rate() -> None:
             process,
             equipment_reliability_nodes(
                 process,
-                lambda1=0.002,
+                lambda1=0.05,
                 lambda2=0.0,
                 detection_rate=ft,
             ),

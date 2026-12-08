@@ -95,6 +95,28 @@ def test_version_conflict_is_reported(client: TestClient) -> None:
     assert conflict.json()["current_version"] == 2
 
 
+def test_identical_new_processes_get_independent_ids(client: TestClient) -> None:
+    first = client.post("/api/processes", json=_example())
+    second = client.post("/api/processes", json=_example())
+    assert first.status_code == 201
+    assert second.status_code == 201
+    first_process = first.json()["process"]
+    second_process = second.json()["process"]
+    assert first_process["process_id"] != second_process["process_id"]
+    assert first_process["content_hash"] == second_process["content_hash"]
+    listed = client.get("/api/processes").json()["processes"]
+    assert {item["process_id"] for item in listed} == {
+        first_process["process_id"],
+        second_process["process_id"],
+    }
+    assert client.get(
+        f"/api/processes/{first_process['process_id']}/versions"
+    ).json()["versions"][0]["version"] == 1
+    assert client.get(
+        f"/api/processes/{second_process['process_id']}/versions"
+    ).json()["versions"][0]["version"] == 1
+
+
 def test_invalid_process_is_rejected_with_issue_details(client: TestClient) -> None:
     data = _example()
     data["end_node_ids"] = []
@@ -139,3 +161,26 @@ def test_built_frontend_is_served_when_available(client: TestClient) -> None:
     response = client.get("/")
     assert response.status_code == 200
     assert "Reliability Flow Agent" in response.text
+
+
+def test_multiple_process_versions_preserve_history(client: TestClient) -> None:
+    process = client.post("/api/processes", json=_example()).json()["process"]
+    process_id = process["process_id"]
+    for version, name in ((2, "设备支援流程 v2"), (3, "设备支援流程 v3")):
+        data = deepcopy(_example())
+        data["name"] = name
+        response = client.put(
+            f"/api/processes/{process_id}",
+            json={"base_version": version - 1, "process": data},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["process"]["version"] == version
+
+    history = client.get(f"/api/processes/{process_id}/versions")
+    assert [item["version"] for item in history.json()["versions"]] == [3, 2, 1]
+    assert client.get(f"/api/processes/{process_id}?version=1").json()[
+        "process"
+    ]["name"] == "设备支援流程"
+    assert client.get(f"/api/processes/{process_id}?version=2").json()[
+        "process"
+    ]["name"] == "设备支援流程 v2"

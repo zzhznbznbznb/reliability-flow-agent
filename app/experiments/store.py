@@ -208,6 +208,9 @@ class ExperimentStore:
                         "overall_reliability": overall.overall_reliability,
                         "readiness": overall.readiness,
                         "end_availability": overall.end_availability,
+                        "runtime_semantic_version": (
+                            record.simulation.runtime_semantic_version
+                        ),
                         "metric_semantics_version": (
                             record.evaluation.metric_semantics_version
                         ),

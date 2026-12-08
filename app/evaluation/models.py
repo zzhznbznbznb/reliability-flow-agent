@@ -83,7 +83,13 @@ class NodeMetrics(StrictModel):
     node_id: str
     node_name: str
     scope_path: list[str] = Field(default_factory=list)
-    lambda_per_day: float = Field(alias="lambda", ge=0)
+    lambda_per_day: float | None = Field(default=None, alias="lambda", ge=0)
+    distribution: Literal["exponential", "weibull"] = "exponential"
+    beta: float | None = Field(default=None, gt=0)
+    eta: float | None = Field(default=None, gt=0)
+    eta_unit: Literal[
+        "per_hour", "per_day", "per_month", "per_year"
+    ] | None = None
     lambda_unit: Literal[
         "per_hour", "per_day", "per_month", "per_year"
     ] = "per_day"

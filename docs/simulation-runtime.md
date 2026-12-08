@@ -65,7 +65,9 @@ Runtime 只消费已经验证并保存的 `ProcessDocument` 和与其精确绑�
 
 - 进入任意节点：递增访问次数，应用 `status_on_enter` 和 `on_enter`。
 - task：
-  - 按 `duration` 推进并调度完成。
+  - 普通任务（运输、装舰、下舰等）`duration` 为空时按零耗时立即完成，不推进仿真时间。
+  - 测试节点未配置 `test_time` 时按零耗时立即完成；配置了 `test_time` 时按测试时间推进。
+  - 维修节点和贮存/值班阶段内部活动必须配置 `duration`，并按该时间推进。
   - 若该节点参与可靠性计算，按所选 `failure_sampling` 模式抽样。
   - 故障时不再执行业务 outcomes 和 `on_complete`，直接走故障处理。
   - 无故障时抽样业务 outcomes，再应用 `on_complete` 和 `status_on_complete`。
@@ -106,14 +108,35 @@ U >= R(Δt) 视为故障
 - 故障在区间结束时刻记账，不估计区间内故障时刻。
 - 用于需要与 Phase 3 历史实验保持一致语义的场景。
 
+### 阶段累计暴露故障概率
+
+阶段任务按 `reliability_step_effective` 循环抽样。每个时间步使用当前共享累计暴露时间：
+
+```text
+t = 步结束时的共享累计暴露时间
+U ~ Uniform(0, 1)
+指数：P_fail(t) = 1 - exp(-λ × t)
+Weibull：P_fail(t) = 1 - exp(-((t/η)^β))
+当 U < P_fail(t) 时发生故障
+```
+
+- 累计暴露时间越长，当前步的故障发生概率越大。
+- 指数公式以用户确认的 `P_fail(t)=1-exp(-λt)` 为准，不替换为标准指数条件故障概率。
+- Δt 使用 `length = min(step, duration - visit_elapsed)`，最后一步可以小于完整步长。
+- λ 使用仿真单位解释；η 使用 `eta_unit` 换算到仿真单位。
+- Weibull 使用 log 空间计算幂指数，并对极大指数做安全截断；概率始终限制在 `[0,1]`。
+- 每次抽样记录 `step_failure_probability` 为当前累计故障概率，
+  `probability_semantics="cumulative_exposure"`。
+
 ### 公共语义
 
 - λ 的数值由 `lambda_unit` 解释，运行前必须与 `simulation_unit` 一致；
   Δt 使用 `simulation_unit`。
+- η 的数值由 `eta_unit` 解释，运行前换算到 `simulation_unit`。
 - 不参与节点不抽样。
-- 每次抽样记录 entity_id、node_id、lambda、exposure_time、
-  reliability_probability、random_value、failure_occurred、partial、
-  failure_time。
+- 每次抽样记录 entity_id、node_id、distribution、lambda/beta/eta、
+  exposure_time、step_failure_probability、reliability_probability、
+  random_value、failure_occurred、partial、failure_time。
 
 ### 时间单位与步长契约
 
@@ -133,8 +156,8 @@ U >= R(Δt) 视为故障
   `reliability_step_unit_source="legacy_simulation_unit"`，同时产生 warning。
   如新配置需要显式请求旧语义，可将 `reliability_step_unit` 设为 `null`。
   不得把历史年制 `reliability_step=1.0` 静默解释为 1 天。
-- 阶段抽样仍保留 stepwise 算法：每步使用累计 `R(t)` 判断。因此即使在同一
-  单位下，改变有效步长也可能改变故障结果，这是该算法的特性。
+- 阶段抽样仍保留 stepwise 算法，但每步使用当前累计暴露时间的故障概率。
+  `runtime_semantic_version` 为 `stepwise-cumulative/2.0`。
 
 ### 部分暴露
 
@@ -207,8 +230,10 @@ seed = int(SHA-256("rfa-sim/1|<base_seed>|<entity_id>|<stream>")[:16])
   设置总时长时，未到期返回阶段任务，到期退出子流程；
 - 测试未通过：进入维修；
 - 维修任务完成后重新测试；
-- 阶段暴露时间跨多次阶段访问持续累计；检测和维修期间暂停累计；
-- 维修任务完成时清零该阶段暴露时间；
+- 阶段暴露时间为贮存和值班共享的累计值；一次只在实际阶段任务执行时增加；
+- 检测和维修期间暂停累计；维修任务完成时只清零一次共享暴露时间；
+- 贮存和值班阶段必须在子流程上配置 `total_duration`；正式仿真前参数检查会拒绝
+  缺少阶段总时长的流程；
 - 子流程设置 `total_duration` 时，达到总时长后按正常流程退出；
   若正在维修，则等待维修完成后退出；
 - 处于开放的值班子流程中允许仿真结束时仍未完成，评价时归类为
@@ -275,7 +300,7 @@ Runtime 还使用 Process IR 的 `guards.max_node_visits`，取两者较小值�
 
 - Runtime 为每个实体维护 `scope_stack`。
 - 进入 subprocess 节点时压栈并立即进入子流程 start；不额外消耗仿真时间。
-- 子流程内部 task/decision/条件/循环按普通流程执行，task duration 推进全局仿真时间。
+- 子流程内部 task/decision/条件/循环按普通流程执行；维修节点和阶段活动 duration 推进全局仿真时间，普通任务和测试节点 duration 为空时按零耗时处理。
 - 到达子流程 end 时弹栈，记录 `subprocess_completed` 和块的 `node_completed`，再按父连接的 `subflow_exit` 返回父流程。
 - 父连接为 failure 时记录异常出口，并进入父流程维修/异常目标。
 - 事件包含 `scope` 和 `depth`；内部 task 的可靠性抽样包含 `scope_path`。

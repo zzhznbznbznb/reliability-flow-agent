@@ -143,28 +143,22 @@ const agentPanelSource = readFileSync(
   "utf8",
 );
 
-test("agent template uses everyday language instead of an eight-part spec", () => {
-  assert.match(agentPanelSource, /请用日常语言描述你希望建立的业务流程/);
-  assert.match(agentPanelSource, /按照实际发生的顺序/);
-  assert.match(agentPanelSource, /不需要使用专业的流程建模术语/);
-  assert.match(agentPanelSource, /不要自行编造故障率、检测率、概率/);
-  for (const marker of [
-    "1. 流程目标：",
-    "2. 开始：",
-    "4. 判断分支（如有）：",
-    "5. 循环（如有）：",
-    "6. 子流程（如有）：",
-    "7. 结束：",
-    "8. 未确定信息：",
-    "请按下面结构描述流程",
-  ]) {
-    assert.equal(agentPanelSource.includes(marker), false, marker);
-  }
+test("agent template fills the structured equipment-support requirement", () => {
+  assert.match(agentPanelSource, /请根据以下结构化需求建模业务流程/);
+  assert.match(agentPanelSource, /1\. 流程块：/);
+  assert.match(agentPanelSource, /2\. 流程关系：/);
+  assert.match(agentPanelSource, /3\. 建模约束：/);
+  assert.match(agentPanelSource, /开始 → 贮存 → 运输 → 装舰 → 值班 → 结束/);
+  assert.match(
+    agentPanelSource,
+    /仅贮存和值班采用嵌套子流程，运输和装舰采用普通任务节点/,
+  );
+  assert.doesNotMatch(agentPanelSource, /请用日常语言描述你希望建立的业务流程/);
 });
 
-test("using the template only fills the input and keeps replacement confirmation", () => {
-  assert.match(agentPanelSource, /window\.confirm\(/);
+test("using the template replaces the input and never sends automatically", () => {
   assert.match(agentPanelSource, /setInput\(FLOW_REQUIREMENT_TEMPLATE\)/);
+  assert.doesNotMatch(agentPanelSource, /window\.confirm\(/);
   const start = agentPanelSource.indexOf("const insertTemplate =");
   const end = agentPanelSource.indexOf("\n  };", start);
   assert.ok(start > 0 && end > start);
@@ -198,4 +192,78 @@ test("simulation panel keeps only iteration and seed configuration", () => {
     simulationPanelSource.includes("新配置默认步长"),
     false,
   );
+});
+
+
+test("simulation panel exposes runtime semantic version differences", () => {
+  assert.match(simulationPanelSource, /runtime_semantic_version/);
+  assert.match(simulationPanelSource, /不可直接横向比较/);
+  assert.match(simulationPanelSource, /不可与当前/);
+});
+
+
+test("simulation panel simplifies time plan and optimization summary", () => {
+  assert.doesNotMatch(simulationPanelSource, /基础估算时间/);
+  assert.doesNotMatch(simulationPanelSource, /安全系数/);
+  assert.doesNotMatch(simulationPanelSource, /循环区域/);
+  assert.doesNotMatch(simulationPanelSource, /单次通过时间/);
+  assert.doesNotMatch(simulationPanelSource, /<ExperimentHistory/);
+  assert.match(simulationPanelSource, /平均装备使用可靠度/);
+  assert.match(simulationPanelSource, /平均战备完好率/);
+  assert.match(simulationPanelSource, /最优值/);
+  assert.match(simulationPanelSource, /轮平均值/);
+});
+
+
+const appSource = readFileSync(
+  new URL("../src/App.jsx", import.meta.url),
+  "utf8",
+);
+
+const inspectorSource = readFileSync(
+  new URL("../src/components/Inspector.jsx", import.meta.url),
+  "utf8",
+);
+
+test("app keeps layered process and reliability save wiring", () => {
+  assert.match(appSource, /persistProcessSpec/);
+  assert.match(appSource, /saveCurrentVersion/);
+  assert.match(appSource, /reliabilityDraft/);
+  assert.match(appSource, /reliabilityDraftDirty/);
+  assert.match(appSource, /preserveReliabilityDraft/);
+  assert.match(appSource, /onSave=\{saveCurrentVersion\}/);
+});
+
+test("simulation panel blocks runs while reliability draft is unsaved", () => {
+  assert.match(simulationPanelSource, /reliabilityDraftDirty/);
+  assert.match(simulationPanelSource, /可靠性参数草稿尚未保存/);
+});
+
+
+test("process proposal requires full requirement coverage before apply", () => {
+  assert.match(appSource, /proposalCoverage/);
+  assert.match(appSource, /proposalCoverage\.covered === false/);
+  assert.match(agentPanelSource, /isCoverageComplete/);
+  assert.match(agentPanelSource, /canApplyProposal/);
+  assert.match(agentPanelSource, /需求覆盖不完整/);
+});
+
+test("reliability save re-reads the exact process version binding", () => {
+  assert.match(appSource, /reliabilityLoadSeqRef/);
+  assert.match(appSource, /api\.getReliability\(\s*effectiveProcessId,\s*effectiveVersion/);
+  assert.match(appSource, /binding\.status === "bound"/);
+  assert.match(appSource, /未返回有效绑定/);
+});
+
+
+test("inspector reliability edits sync to draft and can be flushed before save", () => {
+  assert.match(inspectorSource, /reliabilityInteractedRef/);
+  assert.match(inspectorSource, /onChangeCapture/);
+  assert.match(inspectorSource, /syncReliabilityDraft/);
+  assert.match(inspectorSource, /flushReliability/);
+  assert.match(inspectorSource, /reliabilityFlushRef/);
+  assert.match(inspectorSource, /applyReliabilityEdit/);
+  assert.match(appSource, /reliabilityDraftRef/);
+  assert.match(appSource, /flushReliabilityEditor/);
+  assert.match(appSource, /Boolean\(editor\.changed\)/);
 });

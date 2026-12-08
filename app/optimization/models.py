@@ -33,6 +33,8 @@ OptimizationStatus = Literal[
 ]
 OptimizationParameterType = Literal[
     "stage_lambda",
+    "stage_weibull_beta",
+    "stage_weibull_eta",
     "detection_rate",
     "repair_duration",
 ]
@@ -168,6 +170,7 @@ class OptimizationJobManifest(StrictModel):
     simulation_total_time: float = Field(gt=0)
     time_plan: dict[str, Any]
     targets: OptimizationTargets
+    runtime_semantic_version: str | None = None
     selected_parameters: list[OptimizationParameterDefinition] = Field(
         default_factory=list
     )

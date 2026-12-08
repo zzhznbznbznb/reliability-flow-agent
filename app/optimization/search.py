@@ -5,8 +5,14 @@ feasible candidates can become the accepted result.  Among feasible candidates
 the selected parameters are compared one by one in a stable lexicographic order:
 
 1. every selected failure-rate parameter (lambda), maximizing each one;
-2. every selected repair-duration parameter, maximizing each one;
-3. every selected detection-rate parameter (Ft), minimizing each one.
+2. every selected Weibull scale parameter (eta), minimizing each one because a
+   smaller eta raises failure risk at the same cumulative exposure;
+3. every selected Weibull shape parameter (beta).  beta is non-monotone, so it
+   is never ranked by numeric magnitude; it is accepted only when it keeps all
+   targets satisfied and moves the simulated metrics closer to the configured
+   target boundary (see :meth:`AdaptiveNeighborhoodSearch.observe`);
+4. every selected repair-duration parameter, maximizing each one;
+5. every selected detection-rate parameter (Ft), minimizing each one.
 
 Within each parameter type the order is deterministic and based on the project
 parameter identifier.  Parameters are never aggregated into a same-type sum.
@@ -29,19 +35,28 @@ from app.optimization.models import (
 
 PHASE_FEASIBILITY = "feasibility"
 PHASE_LAMBDA = "stage_lambda"
+PHASE_WEIBULL_ETA = "stage_weibull_eta"
+PHASE_WEIBULL_BETA = "stage_weibull_beta"
 PHASE_REPAIR = "repair_duration"
 PHASE_DETECTION = "detection_rate"
 PHASE_COMPLETE = "complete"
 
 PARAMETER_PHASE_ORDER = (
     PHASE_LAMBDA,
+    PHASE_WEIBULL_ETA,
+    PHASE_WEIBULL_BETA,
     PHASE_REPAIR,
     PHASE_DETECTION,
 )
 PARAMETER_TYPE_PRIORITY = {
     PHASE_LAMBDA: 0,
-    PHASE_REPAIR: 1,
-    PHASE_DETECTION: 2,
+    # eta is the monotone risk lever for a Weibull stage (smaller eta means
+    # higher failure risk at the same cumulative exposure), so it is optimized
+    # before the non-monotone shape parameter beta.
+    PHASE_WEIBULL_ETA: 1,
+    PHASE_WEIBULL_BETA: 2,
+    PHASE_REPAIR: 3,
+    PHASE_DETECTION: 4,
 }
 
 STOP_TARGETS_MET_SEARCH_COMPLETE = "targets_met_search_complete"
@@ -51,10 +66,13 @@ STOP_NO_FEASIBLE_SOLUTION = "no_feasible_solution"
 STOP_USER_CANCELLED = "user_cancelled"
 
 MIN_LAMBDA = 1e-12
+MIN_WEIBULL_PARAMETER = 1e-12
 MIN_PHASE_SCALE = 1e-4
 PARAMETER_TOLERANCE = 1e-9
 INITIAL_PHASE_SCALES = {
     PHASE_LAMBDA: 0.5,
+    PHASE_WEIBULL_ETA: 0.5,
+    PHASE_WEIBULL_BETA: 0.5,
     PHASE_REPAIR: 0.5,
     PHASE_DETECTION: 0.2,
 }
@@ -214,12 +232,23 @@ def compare_parameter_objective(
 
     Returns ``1`` when the candidate is better, ``-1`` when worse, and ``0``
     when every parameter is equal within the comparison tolerance.
+
+    Detection rate and Weibull ``eta`` are minimized because both directions
+    increase the failure/risk exposure.  Weibull ``beta`` is deliberately
+    skipped: it is a non-monotone shape parameter and must not be ranked by
+    numeric magnitude.  Its own phase uses metric-proximity acceptance instead
+    (see :meth:`AdaptiveNeighborhoodSearch.observe`).
     """
 
     for candidate_entry, incumbent_entry in zip(
         candidate.entries, incumbent.entries
     ):
-        if candidate_entry.parameter_type == PHASE_DETECTION:
+        if candidate_entry.parameter_type == PHASE_WEIBULL_BETA:
+            continue
+        if candidate_entry.parameter_type in {
+            PHASE_DETECTION,
+            PHASE_WEIBULL_ETA,
+        }:
             if candidate_entry.value < incumbent_entry.value - tolerance:
                 return 1
             if candidate_entry.value > incumbent_entry.value + tolerance:
@@ -239,6 +268,8 @@ def clamp_parameter_value(value: float, parameter_type: str) -> float:
         return min(1.0, max(0.0, value))
     if parameter_type == PHASE_LAMBDA:
         return max(MIN_LAMBDA, float(value))
+    if parameter_type in {PHASE_WEIBULL_BETA, PHASE_WEIBULL_ETA}:
+        return max(MIN_WEIBULL_PARAMETER, float(value))
     if parameter_type == PHASE_REPAIR:
         return max(0.0, float(value))
     return float(value)
@@ -400,6 +431,38 @@ class AdaptiveNeighborhoodSearch:
             self.last_accepted = False
             return False, score, met
 
+        if self.phase == PHASE_WEIBULL_BETA:
+            # beta is non-monotone, so it is not ranked by numeric magnitude.
+            # Instead a candidate is accepted only when it keeps every target
+            # satisfied and moves the simulated metrics closer to (but not
+            # below) the configured targets, i.e. it exposes more fault risk
+            # without violating the constraints.  Ties keep the incumbent so
+            # the search always terminates.
+            candidate_margin = self._risk_margin(
+                overall_reliability=overall_reliability,
+                readiness=readiness,
+            )
+            incumbent_margin = self._risk_margin(
+                overall_reliability=float(
+                    (self.best_metrics or {}).get("overall_reliability", 0.0)
+                ),
+                readiness=(self.best_metrics or {}).get("readiness"),
+            )
+            if (
+                candidate_margin is not None
+                and incumbent_margin is not None
+                and self._margin_better(candidate_margin, incumbent_margin)
+            ):
+                self._accept_feasible(values, score, metrics)
+                accepted = True
+                self.last_was_best = True
+                self._consecutive_no_improvement = 0
+                self._reset_sweep(accepted=True)
+            else:
+                self._consecutive_no_improvement += 1
+            self.last_accepted = accepted
+            return accepted, score, met
+
         candidate_objective = parameter_objective(values, self.definitions)
         incumbent_objective = parameter_objective(
             self.best_values, self.definitions
@@ -463,6 +526,49 @@ class AdaptiveNeighborhoodSearch:
         self.best_metrics = dict(metrics)
         self.best_targets_met = True
 
+    def _risk_margin(
+        self,
+        *,
+        overall_reliability: float,
+        readiness: float | None,
+    ) -> tuple[float, ...] | None:
+        """Return the feasible-side safety margins for configured targets.
+
+        Each entry is ``actual - target`` and is only defined when the metric
+        still satisfies its target.  Smaller margins mean the candidate sits
+        closer to the target boundary, which corresponds to a higher fault risk
+        while remaining feasible.  ``None`` means at least one target is not
+        satisfied and therefore the candidate cannot be ranked.
+        """
+
+        margins: list[float] = []
+        if self.targets.overall_reliability_min is not None:
+            margins.append(
+                overall_reliability - self.targets.overall_reliability_min
+            )
+        if self.targets.readiness_min is not None:
+            if readiness is None:
+                return None
+            margins.append(readiness - self.targets.readiness_min)
+        if not margins:
+            return None
+        if any(margin < -PARAMETER_TOLERANCE for margin in margins):
+            return None
+        return tuple(max(0.0, margin) for margin in margins)
+
+    @staticmethod
+    def _margin_better(
+        candidate: tuple[float, ...], incumbent: tuple[float, ...]
+    ) -> bool:
+        """Lexicographic minimization of margin vectors (smaller is better)."""
+
+        for candidate_value, incumbent_value in zip(candidate, incumbent):
+            if candidate_value < incumbent_value - PARAMETER_TOLERANCE:
+                return True
+            if candidate_value > incumbent_value + PARAMETER_TOLERANCE:
+                return False
+        return False
+
     def _reset_sweep(self, *, accepted: bool) -> None:
         self.pending = []
         self._built = False
@@ -483,10 +589,30 @@ class AdaptiveNeighborhoodSearch:
                 parameter_id = definition.parameter_id
                 current = float(base.get(parameter_id, 0.0))
                 scale = self.step_scales[parameter_id]
-                value = current
+                if definition.parameter_type == PHASE_WEIBULL_BETA:
+                    # beta has no monotone risk direction, so the feasibility
+                    # sweep probes both sides of the shape parameter.
+                    for factor in (1.0 + scale, 1.0 - scale):
+                        value = _clamp(
+                            current * factor, PHASE_WEIBULL_BETA
+                        )
+                        if abs(value - current) <= PARAMETER_TOLERANCE:
+                            continue
+                        candidate = dict(base)
+                        candidate[parameter_id] = value
+                        candidates.append(candidate)
+                    continue
                 if definition.parameter_type == PHASE_LAMBDA:
+                    # Feasibility search lowers risk by decreasing lambda.
                     value = _clamp(current * (1.0 - scale), PHASE_LAMBDA)
                     if value >= current - PARAMETER_TOLERANCE:
+                        continue
+                elif definition.parameter_type == PHASE_WEIBULL_ETA:
+                    # Feasibility search lowers risk by increasing eta.
+                    value = _clamp(
+                        current * (1.0 + scale), PHASE_WEIBULL_ETA
+                    )
+                    if value <= current + PARAMETER_TOLERANCE:
                         continue
                 elif definition.parameter_type == PHASE_REPAIR:
                     if current <= 0:
@@ -512,11 +638,31 @@ class AdaptiveNeighborhoodSearch:
                 for item in self.definitions
                 if item.parameter_id == parameter_id
             )
+            if definition.parameter_type != self.phase:
+                return []
             current = float(base.get(parameter_id, 0.0))
             scale = self.step_scales[parameter_id]
+            if self.phase == PHASE_WEIBULL_BETA:
+                # Bidirectional geometric probe.  Acceptance is metric-based,
+                # so both sides are offered to the evaluator.
+                for factor in (1.0 + scale, 1.0 - scale):
+                    value = _clamp(current * factor, PHASE_WEIBULL_BETA)
+                    if abs(value - current) <= PARAMETER_TOLERANCE:
+                        continue
+                    candidate = dict(base)
+                    candidate[parameter_id] = value
+                    candidates.append(candidate)
+                return self._unique_candidates(candidates)
             if self.phase == PHASE_LAMBDA:
                 value = _clamp(current * (1.0 + scale), PHASE_LAMBDA)
                 if value <= current + PARAMETER_TOLERANCE:
+                    return []
+            elif self.phase == PHASE_WEIBULL_ETA:
+                # Lower eta raises the failure risk at the same exposure.
+                value = _clamp(
+                    current * (1.0 - scale), PHASE_WEIBULL_ETA
+                )
+                if value >= current - PARAMETER_TOLERANCE:
                     return []
             elif self.phase == PHASE_REPAIR:
                 if current > 0:
@@ -536,11 +682,14 @@ class AdaptiveNeighborhoodSearch:
                     return []
             else:
                 return []
-            if definition.parameter_type != self.phase:
-                return []
             candidate = dict(base)
             candidate[parameter_id] = value
             candidates.append(candidate)
+        return self._unique_candidates(candidates)
+
+    def _unique_candidates(
+        self, candidates: list[dict[str, float]]
+    ) -> list[dict[str, float]]:
         unique: list[dict[str, float]] = []
         seen: set[tuple[tuple[str, str], ...]] = set()
         for candidate in candidates:
@@ -607,9 +756,12 @@ __all__ = [
     "AdaptiveNeighborhoodSearch",
     "MIN_LAMBDA",
     "MIN_PHASE_SCALE",
+    "MIN_WEIBULL_PARAMETER",
     "PARAMETER_PHASE_ORDER",
     "PARAMETER_TOLERANCE",
     "PARAMETER_TYPE_PRIORITY",
+    "PHASE_WEIBULL_BETA",
+    "PHASE_WEIBULL_ETA",
     "ParameterObjective",
     "ParameterObjectiveEntry",
     "STOP_NO_FEASIBLE_SOLUTION",

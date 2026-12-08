@@ -271,6 +271,36 @@ export function blockSize(node, expanded, expandedBlocks = null) {
       };
 }
 
+/**
+ * Compute the drawing area required by the whole laid-out process.
+ *
+ * Only root-level nodes are measured: an expanded subprocess already reports
+ * the full size of its children, so nested nodes are inside those bounds. The
+ * result is used to extend the canvas content so a fixed viewport can expose
+ * every node through native scrolling instead of zooming the graph down.
+ */
+export function contentBounds(spec, expandedBlocks = null, padding = 64) {
+  if (!spec) return { width: 0, height: 0 };
+  const useExpanded = expandedBlocks || null;
+  let maxX = 0;
+  let maxY = 0;
+  let hasNode = false;
+  for (const node of spec.nodes || []) {
+    hasNode = true;
+    const expanded = useExpanded ? Boolean(useExpanded[node.id]) : true;
+    const size = baseNodeSize(node, expanded, useExpanded);
+    const x = node.position?.x ?? 0;
+    const y = node.position?.y ?? 0;
+    maxX = Math.max(maxX, x + size.width);
+    maxY = Math.max(maxY, y + size.height);
+  }
+  if (!hasNode) return { width: 0, height: 0 };
+  return {
+    width: Math.ceil(maxX) + padding * 2,
+    height: Math.ceil(maxY) + padding * 2,
+  };
+}
+
 function arrangeScope(scope, isRoot = false, expandedBlocks = null) {
   for (const node of scope.nodes || []) {
     if (node.subflow) arrangeScope(node.subflow, false, expandedBlocks);

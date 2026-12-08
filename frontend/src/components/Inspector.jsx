@@ -1,13 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { findNode } from "../flow/nested";
 import {
   firstTaskId,
   validateDetectionRateInput,
   validateLambdaInput,
+  validatePositiveInput,
   validateTestTimeInput,
 } from "../reliability";
 import { lambdaUnitFor, lambdaUnitLabel, unitLabel } from "../project.js";
+import {
+  TASK_TIME_KIND,
+  buildTimeSemantics,
+} from "../timeSemantics.js";
 
 function collectSubflowTasks(node, result = []) {
   for (const child of node?.subflow?.nodes || []) {
@@ -79,10 +84,20 @@ function NodeEditor({
   reliabilityNode,
   reliabilityContext,
   onSaveReliability,
+  reliabilityFlushRef,
   selectedNodePath = [],
+  reliabilityByNode = {},
   project,
   initialTab = "business",
 }) {
+  const timeSemantics = buildTimeSemantics(spec, {
+    nodes: Object.values(reliabilityByNode),
+  });
+  const taskTimeKind = timeSemantics.kindFor(node.id);
+  const isOrdinaryTask = taskTimeKind === TASK_TIME_KIND.ordinaryTask;
+  const isTestTask = taskTimeKind === TASK_TIME_KIND.test;
+  const isStageBlock =
+    node.type === "subprocess" && timeSemantics.isStageSubprocess(node.id);
   const [tab, setTab] = useState(initialTab);
   const [name, setName] = useState(node.name);
   const [type, setType] = useState(node.type);
@@ -117,6 +132,19 @@ function NodeEditor({
         ? "test"
         : "activity",
   );
+  const [distribution, setDistribution] = useState(
+    reliabilityNode?.distribution || "exponential",
+  );
+  const [betaInput, setBetaInput] = useState(
+    reliabilityNode?.beta === null || reliabilityNode?.beta === undefined
+      ? ""
+      : String(reliabilityNode.beta),
+  );
+  const [etaInput, setEtaInput] = useState(
+    reliabilityNode?.eta === null || reliabilityNode?.eta === undefined
+      ? ""
+      : String(reliabilityNode.eta),
+  );
   const [lambdaInput, setLambdaInput] = useState(
     reliabilityNode?.lambda === null || reliabilityNode?.lambda === undefined
       ? ""
@@ -141,14 +169,27 @@ function NodeEditor({
   );
   const [reliabilityError, setReliabilityError] = useState("");
   const [reliabilitySaving, setReliabilitySaving] = useState(false);
+  const reliabilityInteractedRef = useRef(false);
 
   useEffect(() => {
+    reliabilityInteractedRef.current = false;
     setModuleType(
       node.type === "subprocess"
         ? "stage"
         : reliabilityNode?.module_type === "test" || looksLikeTestNode(node)
           ? "test"
           : "activity",
+    );
+    setDistribution(reliabilityNode?.distribution || "exponential");
+    setBetaInput(
+      reliabilityNode?.beta === null || reliabilityNode?.beta === undefined
+        ? ""
+        : String(reliabilityNode.beta),
+    );
+    setEtaInput(
+      reliabilityNode?.eta === null || reliabilityNode?.eta === undefined
+        ? ""
+        : String(reliabilityNode.eta),
     );
     setLambdaInput(
       reliabilityNode?.lambda === null || reliabilityNode?.lambda === undefined
@@ -184,6 +225,9 @@ function NodeEditor({
     node,
     reliabilityNode?.node_id,
     reliabilityNode?.module_type,
+    reliabilityNode?.distribution,
+    reliabilityNode?.beta,
+    reliabilityNode?.eta,
     reliabilityNode?.lambda,
     reliabilityNode?.detection_rate,
     reliabilityNode?.test_time,
@@ -242,39 +286,54 @@ function NodeEditor({
     }
   };
 
-  const saveReliability = async () => {
-    setReliabilityError("");
+  const buildReliabilityEdit = () => {
     if (!reliabilityContext?.canSave) {
-      setReliabilityError(
-        reliabilityContext?.hint || "当前流程状态不允许保存可靠性配置",
-      );
-      return;
+      return {
+        ok: false,
+        error:
+          reliabilityContext?.hint || "当前流程状态不允许保存可靠性配置",
+      };
     }
     const unit = project?.simulation_unit || "day";
     let edit;
     if (node.type === "subprocess") {
-      const parsed = validateLambdaInput(true, lambdaInput);
-      if (parsed.error) {
-        setReliabilityError(parsed.error);
-        return;
-      }
       if (!stageTaskInput) {
-        setReliabilityError("阶段模块必须选择一个内部主任务");
-        return;
+        return { ok: false, error: "阶段模块必须选择一个内部主任务" };
       }
-      edit = {
-        module_type: "stage",
-        participates: true,
-        lambda: parsed.lambda,
-        lambda_unit: lambdaUnitFor(unit),
-        stage_task_id: stageTaskInput,
-      };
+      if (distribution === "weibull") {
+        const beta = validatePositiveInput(betaInput, "形状参数 β");
+        if (beta.error) return { ok: false, error: beta.error };
+        const eta = validatePositiveInput(etaInput, "尺度参数 η");
+        if (eta.error) return { ok: false, error: eta.error };
+        edit = {
+          module_type: "stage",
+          participates: true,
+          distribution: "weibull",
+          lambda: null,
+          lambda_unit: lambdaUnitFor(unit),
+          beta: beta.value,
+          eta: eta.value,
+          eta_unit: lambdaUnitFor(unit),
+          stage_task_id: stageTaskInput,
+        };
+      } else {
+        const parsed = validateLambdaInput(true, lambdaInput);
+        if (parsed.error) return { ok: false, error: parsed.error };
+        edit = {
+          module_type: "stage",
+          participates: true,
+          distribution: "exponential",
+          lambda: parsed.lambda,
+          lambda_unit: lambdaUnitFor(unit),
+          beta: null,
+          eta: null,
+          eta_unit: null,
+          stage_task_id: stageTaskInput,
+        };
+      }
     } else if (moduleType === "test") {
       const detection = validateDetectionRateInput(detectionInput);
-      if (detection.error) {
-        setReliabilityError(detection.error);
-        return;
-      }
+      if (detection.error) return { ok: false, error: detection.error };
       edit = {
         module_type: "test",
         participates: false,
@@ -289,16 +348,73 @@ function NodeEditor({
         lambda: null,
       };
     }
+    return { ok: true, edit };
+  };
+
+  const applyReliabilityEdit = async () => {
+    const built = buildReliabilityEdit();
+    if (!built.ok) {
+      setReliabilityError(built.error);
+      return built;
+    }
     setReliabilitySaving(true);
     try {
-      const result = await onSaveReliability(node.id, edit);
+      const result = await onSaveReliability(node.id, built.edit);
       if (result && !result.ok) {
-        setReliabilityError(result.message || "可靠性配置保存失败");
+        const error = result.message || "可靠性配置保存失败";
+        setReliabilityError(error);
+        return { ok: false, error };
       }
+      return { ok: true, nodes: result?.nodes || null, changed: true };
     } finally {
       setReliabilitySaving(false);
     }
   };
+
+  const saveReliability = async () => {
+    setReliabilityError("");
+    await applyReliabilityEdit();
+  };
+
+  const flushReliability = async () => {
+    if (!reliabilityInteractedRef.current) {
+      return { ok: true, nodes: null, changed: false };
+    }
+    setReliabilityError("");
+    return applyReliabilityEdit();
+  };
+
+  const syncReliabilityDraft = async () => {
+    if (!reliabilityInteractedRef.current) return;
+    const built = buildReliabilityEdit();
+    if (!built.ok) return;
+    await onSaveReliability(node.id, built.edit);
+  };
+
+  useEffect(() => {
+    if (!reliabilityFlushRef) return undefined;
+    reliabilityFlushRef.current = flushReliability;
+    return () => {
+      if (reliabilityFlushRef.current === flushReliability) {
+        reliabilityFlushRef.current = null;
+      }
+    };
+  });
+
+  useEffect(() => {
+    if (!reliabilityInteractedRef.current) return;
+    void syncReliabilityDraft();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    lambdaInput,
+    betaInput,
+    etaInput,
+    detectionInput,
+    testTimeInput,
+    stageTaskInput,
+    distribution,
+    moduleType,
+  ]);
 
   const applyAll = async () => {
     setError("");
@@ -321,7 +437,7 @@ function NodeEditor({
     if (!apply()) return;
     if (reliabilityRelevant) {
       setReliabilityError(
-        "节点基础信息已应用。请先保存新版本，然后再次点击应用以保存可靠性配置。",
+        "节点基础信息已应用。可靠性参数的当前编辑已同步到草稿，保存新版本时会一并保存。",
       );
     }
   };
@@ -367,8 +483,12 @@ function NodeEditor({
         <div className="field">
           <label htmlFor="node-duration">
             {type === "subprocess"
-              ? `子流程总时长（${unitLabel(project?.simulation_unit || "day")}）`
-              : `持续时间（${unitLabel(project?.simulation_unit || "day")}）`}
+              ? `子流程总时长（${unitLabel(project?.simulation_unit || "day")}）${
+                  isStageBlock ? " · 必填" : ""
+                }`
+              : `持续时间（${unitLabel(project?.simulation_unit || "day")}）${
+                  isOrdinaryTask || isTestTask ? " · 留空为零耗时" : " · 必填"
+                }`}
           </label>
           <input
             id="node-duration"
@@ -380,32 +500,95 @@ function NodeEditor({
             disabled={type !== "task" && type !== "subprocess"}
             placeholder={
               type === "subprocess"
-                ? "例如 30；留空表示不限制"
-                : "检测节点可留空"
+                ? isStageBlock
+                  ? "阶段必填，例如 30"
+                  : "例如 30；留空表示不限制"
+                : isOrdinaryTask
+                  ? "普通任务可留空，按零耗时处理"
+                  : isTestTask
+                    ? "测试节点可留空，按零耗时处理"
+                    : "维修或阶段内活动必填，例如 1"
             }
           />
         </div>
       </div>
 
       {node.type === "subprocess" ? (
-        <div className="reliability-panel">
+        <div
+          className="reliability-panel"
+          onChangeCapture={() => {
+            reliabilityInteractedRef.current = true;
+          }}
+          onBlurCapture={() => {
+            if (reliabilityInteractedRef.current) {
+              void syncReliabilityDraft();
+            }
+          }}
+        >
           <div className="reliability-formula">
-            阶段故障率作用于该嵌套子流程的主任务；检测和维修期间暂停累计暴露，维修完成后清零。
+            阶段故障分布作用于该嵌套子流程的主任务；检测和维修期间暂停累计暴露，维修完成后共享累计暴露时间清零。
           </div>
           <div className="field">
-            <label htmlFor="node-lambda">
-              阶段故障率 λ（次/{lambdaUnitLabel(project?.simulation_unit || "day")}）
-            </label>
-            <input
-              id="node-lambda"
-              type="number"
-              min="0"
-              step="any"
-              value={lambdaInput}
-              onChange={(event) => setLambdaInput(event.target.value)}
-              placeholder="例如 0.001"
-            />
+            <label htmlFor="node-distribution">故障分布类型</label>
+            <select
+              id="node-distribution"
+              value={distribution}
+              onChange={(event) => setDistribution(event.target.value)}
+            >
+              <option value="exponential">指数分布（exponential）</option>
+              <option value="weibull">Weibull 分布（weibull）</option>
+            </select>
           </div>
+          <p className="help">
+            {distribution === "weibull"
+              ? "Weibull 按累计暴露时间的累积故障概率采样：p_fail(t)=1-exp(-((t/η)^β))，t 为贮存/值班共享累计暴露时间。"
+              : "指数分布按累计暴露时间的故障概率采样：p_fail(t)=1-exp(-λ×t)，t 为贮存/值班共享累计暴露时间；累计越久，当步故障概率越高。维修完成才清零。"}
+          </p>
+          {distribution === "weibull" ? (
+            <div className="field-row">
+              <div className="field">
+                <label htmlFor="node-beta">形状参数 β</label>
+                <input
+                  id="node-beta"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={betaInput}
+                  onChange={(event) => setBetaInput(event.target.value)}
+                  placeholder="例如 2"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="node-eta">
+                  尺度参数 η（{unitLabel(project?.simulation_unit || "day")}）
+                </label>
+                <input
+                  id="node-eta"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={etaInput}
+                  onChange={(event) => setEtaInput(event.target.value)}
+                  placeholder="例如 100"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="field">
+              <label htmlFor="node-lambda">
+                阶段故障率 λ（次/{lambdaUnitLabel(project?.simulation_unit || "day")}）
+              </label>
+              <input
+                id="node-lambda"
+                type="number"
+                min="0"
+                step="any"
+                value={lambdaInput}
+                onChange={(event) => setLambdaInput(event.target.value)}
+                placeholder="例如 0.001"
+              />
+            </div>
+          )}
           <div className="field">
             <label htmlFor="stage-task">阶段主任务</label>
             <select
@@ -423,7 +606,17 @@ function NodeEditor({
           </div>
         </div>
       ) : node.type === "task" && moduleType === "test" ? (
-        <div className="reliability-panel">
+        <div
+          className="reliability-panel"
+          onChangeCapture={() => {
+            reliabilityInteractedRef.current = true;
+          }}
+          onBlurCapture={() => {
+            if (reliabilityInteractedRef.current) {
+              void syncReliabilityDraft();
+            }
+          }}
+        >
           <div className="field">
             <label htmlFor="node-detection">故障检测率 Ft（0 ~ 1）</label>
             <input
@@ -445,9 +638,17 @@ function NodeEditor({
         <div className="notice">
           维修节点仅配置持续时间；维修耗时计入子流程总时长，但不计入阶段有效暴露时间。
         </div>
+      ) : node.type === "task" && isOrdinaryTask ? (
+        <div className="notice">
+          普通任务按零耗时处理，无需配置持续时间；阶段故障率在所属子流程节点中配置。
+        </div>
+      ) : node.type === "task" && isTestTask ? (
+        <div className="notice">
+          测试节点按零耗时处理，无需配置持续时间或测试时间。
+        </div>
       ) : node.type === "task" ? (
         <div className="notice">
-          普通任务仅配置持续时间；阶段故障率在所属子流程节点中配置。
+          维修节点或阶段内部活动必须配置持续时间。
         </div>
       ) : (
         <div className="reliability-placeholder">
@@ -763,6 +964,7 @@ export default function Inspector({
   onUpdateProcess,
   onLoadVersion,
   onSaveReliability,
+  reliabilityFlushRef,
   project,
   initialTab = "business",
   onSelectNode,
@@ -837,7 +1039,9 @@ export default function Inspector({
             reliabilityNode={reliabilityNode}
             reliabilityContext={reliabilityContext}
             onSaveReliability={onSaveReliability}
+            reliabilityFlushRef={reliabilityFlushRef}
             selectedNodePath={selectedNodePath}
+            reliabilityByNode={reliabilityByNode}
             project={project}
             initialTab={initialTab}
           />

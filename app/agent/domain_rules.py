@@ -308,16 +308,19 @@ def _validate_block_internal(
         "last_test_detected",
         "fault_detected",
     }
-    written_fault_attrs: set[str] = set(runtime_detection_fields)
+    outcome_fault_attrs: set[str] = set()
     for detection in detection_nodes:
         for outcome in detection.outcomes:
-            written_fault_attrs.update(outcome.attributes)
-        for effect in [*detection.on_enter, *detection.on_complete]:
-            if effect.op == "set_attribute" and effect.name:
-                written_fault_attrs.add(effect.name)
-            elif effect.op == "increment_counter" and effect.name:
-                written_fault_attrs.add(effect.name.removeprefix("attributes."))
-    if not written_fault_attrs:
+            outcome_fault_attrs.update(outcome.attributes)
+    # Runtime-written aliases are real detection results. Static
+    # set_attribute effects are not: they persist one constant and cannot
+    # represent a sampled detection outcome.
+    runtime_attribute_fields = {
+        "test_detected",
+        "last_test_detected",
+        "fault_detected",
+    }
+    if not outcome_fault_attrs and not runtime_detection_fields:
         issues.append(
             {
                 "severity": "warning",
@@ -357,14 +360,17 @@ def _validate_block_internal(
             )
             continue
         attribute = condition.field.removeprefix("attributes.")
-        if attribute not in written_fault_attrs:
+        if attribute in runtime_attribute_fields:
+            continue
+        if attribute not in outcome_fault_attrs:
             issues.append(
                 {
                     "severity": "error",
-                    "code": f"equipment_domain_{label}_fault_condition_unwritten",
+                    "code": f"equipment_domain_{label}_fault_condition_not_runtime_result",
                     "message": (
-                        f"{label}故障分支引用的属性 {attribute} "
-                        "没有被检测任务的 outcomes/效果写入"
+                        f"{label}故障分支引用的属性 {attribute} 不是 Runtime "
+                        "检测结果，也不是检测任务 outcomes 写出的业务结果；"
+                        "不得用静态 set_attribute/fault=false 伪造故障判断"
                     ),
                     "node_id": block.id,
                     "edge_id": edge.id,
@@ -492,6 +498,36 @@ def validate_equipment_support_domain(
                 }
             )
 
+    def check_static_fault_placeholders(nodes: list[ProcessNode]) -> None:
+        for node in nodes:
+            if node.type == "task" and (
+                "检测" in node.name or "测试" in node.name
+            ):
+                for effect in [*node.on_enter, *node.on_complete]:
+                    if (
+                        effect.op == "set_attribute"
+                        and effect.name
+                        and "fault" in effect.name.lower()
+                        and isinstance(effect.value, bool)
+                    ):
+                        issues.append(
+                            {
+                                "severity": "error",
+                                "code": "equipment_domain_static_fault_placeholder",
+                                "message": (
+                                    f"检测任务 {node.id}「{node.name}」通过静态 "
+                                    f"{effect.name}={effect.value} 伪造故障结果；"
+                                    "请改用 Runtime 的 test_detected/"
+                                    "last_test_detected 或检测任务 outcomes"
+                                ),
+                                "node_id": node.id,
+                                "field": "on_enter/on_complete",
+                            }
+                        )
+            if node.subflow is not None:
+                check_static_fault_placeholders(node.subflow.nodes)
+
+    check_static_fault_placeholders(spec.nodes)
     return issues
 
 

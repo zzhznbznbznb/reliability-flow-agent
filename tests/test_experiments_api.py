@@ -69,6 +69,9 @@ def test_experiment_is_persisted_and_queryable_by_result_id(tmp_path) -> None:
         summaries = listed.json()["experiments"]
         assert summaries[0]["result_id"] == body["result_id"]
         assert summaries[0]["process_id"] == process["process_id"]
+        assert summaries[0]["runtime_semantic_version"] == body[
+            "simulation"
+        ]["runtime_semantic_version"]
 
         fetched = client.get(f"/api/experiments/{body['result_id']}")
         assert fetched.status_code == 200

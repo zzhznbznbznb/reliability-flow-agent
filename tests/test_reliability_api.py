@@ -275,3 +275,115 @@ def test_empty_nodes_payload_is_not_silently_accepted(client: TestClient) -> Non
         response.json()["detail"]["issues"][0]["code"]
         == "reliability_missing_config"
     )
+
+
+def test_reliability_only_revision_keeps_process_version_and_rebinds(
+    client: TestClient,
+) -> None:
+    process = _create_process(client)
+    process_id = process["process_id"]
+    first = client.put(
+        f"/api/processes/{process_id}/reliability",
+        json=_payload(process, _full_nodes(**{"lambda": 0.02})),
+    )
+    assert first.status_code == 200
+    first_doc = first.json()["reliability"]
+
+    second = client.put(
+        f"/api/processes/{process_id}/reliability",
+        json=_payload(process, _full_nodes(**{"lambda": 0.03})),
+    )
+    assert second.status_code == 200
+    second_doc = second.json()["reliability"]
+    assert second_doc["process_version"] == process["version"]
+    assert second_doc["process_hash"] == process["content_hash"]
+    assert second_doc["revision"] == first_doc["revision"] + 1
+    assert second_doc["reliability_id"] != first_doc["reliability_id"]
+
+    versions = client.get(f"/api/processes/{process_id}/versions").json()
+    assert [item["version"] for item in versions["versions"]] == [
+        process["version"]
+    ]
+
+    binding = client.get(
+        f"/api/processes/{process_id}/reliability",
+        params={"version": process["version"]},
+    ).json()
+    assert binding["status"] == "bound"
+    assert binding["reliability"]["reliability_id"] == second_doc["reliability_id"]
+    assert binding["reliability"]["nodes"][0]["lambda"] == 0.03
+
+
+def test_new_process_version_gets_separate_reliability_binding(
+    client: TestClient,
+) -> None:
+    process = _create_process(client)
+    process_id = process["process_id"]
+    first = client.put(
+        f"/api/processes/{process_id}/reliability",
+        json=_payload(process, _full_nodes(**{"lambda": 0.02})),
+    )
+    assert first.status_code == 200
+
+    updated_data = deepcopy(minimal_process_dict())
+    updated_data["name"] = "v2 reliability binding"
+    v2 = client.put(
+        f"/api/processes/{process_id}",
+        json={"base_version": process["version"], "process": updated_data},
+    ).json()["process"]
+    second = client.put(
+        f"/api/processes/{process_id}/reliability",
+        json={
+            **_payload(v2, _full_nodes(**{"lambda": 0.05})),
+            "process_version": v2["version"],
+        },
+    )
+    assert second.status_code == 200
+    assert second.json()["reliability"]["process_version"] == v2["version"]
+
+    old = client.get(
+        f"/api/processes/{process_id}/reliability",
+        params={"version": process["version"]},
+    ).json()
+    current = client.get(f"/api/processes/{process_id}/reliability").json()
+    assert old["status"] == "bound"
+    assert old["reliability"]["process_version"] == process["version"]
+    assert current["status"] == "bound"
+    assert current["reliability"]["process_version"] == v2["version"]
+    assert (
+        old["reliability"]["reliability_id"]
+        != current["reliability"]["reliability_id"]
+    )
+
+def test_two_new_processes_have_independent_reliability_bindings(client: TestClient) -> None:
+    first = _create_process(client)
+    second = _create_process(client)
+    assert first["process_id"] != second["process_id"]
+
+    first_saved = client.put(
+        f"/api/processes/{first['process_id']}/reliability",
+        json=_payload(first, _full_nodes(**{"lambda": 0.01})),
+    )
+    second_saved = client.put(
+        f"/api/processes/{second['process_id']}/reliability",
+        json=_payload(second, _full_nodes(**{"lambda": 0.02})),
+    )
+    assert first_saved.status_code == 200
+    assert second_saved.status_code == 200
+
+    first_bound = client.get(
+        f"/api/processes/{first['process_id']}/reliability"
+    ).json()
+    second_bound = client.get(
+        f"/api/processes/{second['process_id']}/reliability"
+    ).json()
+    assert first_bound["status"] == "bound"
+    assert second_bound["status"] == "bound"
+    assert first_bound["reliability"]["process_hash"] == first["content_hash"]
+    assert second_bound["reliability"]["process_hash"] == second["content_hash"]
+    assert first_bound["reliability"]["nodes"][0]["lambda"] == 0.01
+    assert second_bound["reliability"]["nodes"][0]["lambda"] == 0.02
+    assert (
+        first_bound["reliability"]["reliability_id"]
+        != second_bound["reliability"]["reliability_id"]
+    )

@@ -38,7 +38,7 @@
 | name | string | 业务名称，不限定行业 |
 | description | string | 可选说明 |
 | position | `{x, y}` 或 null | 画布自由布局坐标，属于 Process IR |
-| duration | number 或 null | 仅 task 必填，单位自然日，非负 |
+| duration | number 或 null | 仅 task 使用；普通任务和测试节点可为空（零耗时），维修节点和阶段内部活动必填，单位自然日，非负 |
 | status_on_enter | string 或 null | 引用 status_catalog |
 | status_on_complete | string 或 null | 引用 status_catalog |
 | on_enter | Effect[] | 进入节点时执行的通用效果 |
@@ -230,7 +230,7 @@ Phase 1 只定义和验证引用，设备完好状态语义在评价阶段使用
 - 父连接只能连接父层节点或 subprocess 容器；子流程连接只能连接同一子流程内部节点。
 - 父连接通过 `subflow_exit` 指定从哪个子流程 end 返回。
 - 多出口子流程必须为每个 end 提供父连接映射。
-- `subprocess` 节点不能设置 `duration` 或 `outcomes`；内部 task 的 duration 推进仿真时间。
-- `subflow.total_duration` 为可选的子流程总仿真时间；为空时表示不限制。
+- `subprocess` 节点不能设置 `duration` 或 `outcomes`；内部维修节点和阶段活动的 duration 推进仿真时间，普通任务和测试节点为空时按零耗时处理。
+- `subflow.total_duration` 是贮存/值班阶段的总仿真时间；阶段子流程必须配置该字段，不能用内部活动 duration 替代。
 - 展开/收起属于前端状态，不进入 IR，也不参与内容哈希。
 - `process-ir/1.0` 单层流程继续兼容；包含 subprocess 的模型使用 `process-ir/1.1`。

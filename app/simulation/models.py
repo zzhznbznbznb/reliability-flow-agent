@@ -1,4 +1,4 @@
-"""Serializable simulation inputs, events and results."""
+﻿"""Serializable simulation inputs, events and results."""
 
 from __future__ import annotations
 
@@ -12,6 +12,10 @@ from app.simulation.config import (
     ProjectParameters,
     SimulationUnit,
 )
+
+# Cumulative-exposure stepwise sampling:
+# P_fail(t) = 1 - exp(-lambda * t) where t is shared cumulative exposure.
+RUNTIME_SEMANTIC_VERSION = "stepwise-cumulative/2.0"
 
 
 class SimulationIssue(StrictModel):
@@ -44,7 +48,17 @@ class ReliabilitySample(StrictModel):
     entity_id: str
     node_id: str
     time: float
-    lambda_per_day: float = Field(alias="lambda")
+    lambda_per_day: float | None = Field(default=None, alias="lambda")
+    distribution: Literal["exponential", "weibull"] = "exponential"
+    beta: float | None = Field(default=None, gt=0)
+    eta: float | None = Field(default=None, gt=0)
+    eta_unit: SimulationUnit | None = None
+    step_failure_probability: float | None = Field(default=None, ge=0, le=1)
+    probability_semantics: Literal[
+        "cumulative_threshold",
+        "conditional_hazard",
+        "cumulative_exposure",
+    ] = "cumulative_threshold"
     exposure_time: float
     reliability_probability: float
     random_value: float
@@ -67,6 +81,11 @@ class FailureRecord(StrictModel):
     node_id: str
     stage_task_id: str | None = None
     failure_lambda: float | None = None
+    distribution: Literal["exponential", "weibull"] = "exponential"
+    beta: float | None = Field(default=None, gt=0)
+    eta: float | None = Field(default=None, gt=0)
+    eta_unit: SimulationUnit | None = None
+    step_failure_probability: float | None = Field(default=None, ge=0, le=1)
     detected: bool = False
     detection_time: float | None = None
     detection_node_id: str | None = None
@@ -153,6 +172,7 @@ class SimulationResult(StrictModel):
 __all__ = [
     "EntitySimulationResult",
     "FailureRecord",
+    "RUNTIME_SEMANTIC_VERSION",
     "ReliabilitySample",
     "SimulationEvent",
     "SimulationIssue",

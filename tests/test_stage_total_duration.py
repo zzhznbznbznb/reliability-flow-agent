@@ -255,3 +255,52 @@ def test_duty_total_duration_continues_to_deadline() -> None:
     entity = result.entities[0]
     assert entity.node_visits["duty"] == 3
     assert entity.final_node_id == "end"
+
+
+def test_stage_task_is_capped_at_total_duration() -> None:
+    result = _run_stage(
+        total_duration=30,
+        task_duration=100,
+        test_duration=0,
+        horizon=100,
+    )
+    entity = result.entities[0]
+    assert entity.node_visits["storage"] == 1
+    assert entity.final_node_id == "end"
+    completed = [
+        event
+        for event in entity.history
+        if event.event_type == "node_completed" and event.node_id == "storage"
+    ]
+    assert completed
+    assert completed[0].time == 30.0
+
+
+def test_duty_repair_returns_to_duty_activity() -> None:
+    result = _run_stage(
+        block_id="sub_duty",
+        block_name="值班子流程",
+        task_id="duty",
+        task_name="值班",
+        test_id="duty_test",
+        repair_id="duty_repair",
+        decision_id="duty_dec",
+        end_id="duty_end",
+        total_duration=30,
+        task_duration=10,
+        test_duration=0,
+        lambda_value=1e9,
+        ft=1.0,
+        horizon=100,
+    )
+    entity = result.entities[0]
+    returns = [
+        event
+        for event in entity.history
+        if event.event_type == "edge_taken"
+        and event.data.get("edge_id")
+        == "stage_lifecycle_repair_task_completed_return"
+    ]
+    assert returns
+    assert returns[0].data["target"] == "duty"
+    assert entity.final_node_id == "end"

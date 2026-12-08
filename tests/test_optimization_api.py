@@ -153,6 +153,25 @@ def test_optimization_runs_one_simulation_per_iteration_and_saves_full_records(
         iteration_files = sorted((job_dir / "iterations").glob("*.json"))
         assert len(iteration_files) == 2
         first = json.loads(iteration_files[0].read_text(encoding="utf-8"))
+        assert manifest["runtime_semantic_version"] == first["simulation"][
+            "runtime_semantic_version"
+        ]
+        assert result["runtime_semantic_version"] == first["simulation"][
+            "runtime_semantic_version"
+        ]
+        assert first["simulation"]["runtime_semantic_version"] == (
+            "stepwise-cumulative/2.0"
+        )
+        stage_samples = [
+            sample
+            for sample in first["simulation"]["reliability_samples"]
+            if sample.get("module_type") == "stage"
+        ]
+        assert stage_samples
+        assert all(
+            sample.get("probability_semantics") == "cumulative_exposure"
+            for sample in stage_samples
+        )
         assert first["random_seed"] == 77
         assert first["simulation"]["simulation_end"] == 36
         assert first["window_truncated"] in {True, False}
@@ -189,7 +208,7 @@ def test_optimization_requires_at_least_one_target(tmp_path: Path) -> None:
         assert response.status_code == 422
 
 
-def test_missing_stage_total_time_uses_approximate_estimate(
+def test_missing_stage_total_time_blocks_optimization(
     tmp_path: Path,
 ) -> None:
     with _client(tmp_path) as client:
@@ -209,16 +228,10 @@ def test_missing_stage_total_time_uses_approximate_estimate(
                 "max_iterations": 1,
             },
         )
-        assert response.status_code == 202, response.text
-        body = response.json()
-        assert body["time_plan"]["status"] == "approximate"
-        assert body["time_plan"]["base_duration"] == 11
-        assert body["simulation_total_time"] == 14
-        assert any(
-            "total_duration" in warning
-            for warning in body["time_plan"]["warnings"]
-        )
-        _wait(client, body["job_id"])
+        assert response.status_code == 400, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "candidate_not_ready"
+        assert "total_duration" in detail["message"]
 
 
 def test_estimator_runs_once_and_every_iteration_uses_frozen_window(

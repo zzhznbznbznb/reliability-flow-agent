@@ -348,6 +348,10 @@ class OptimizationJobManager:
                     else self._evaluation_targets(request),
                 )
                 cutoff = _cutoff_state(simulation)
+                if manifest.runtime_semantic_version is None:
+                    manifest.runtime_semantic_version = (
+                        simulation.runtime_semantic_version
+                    )
                 overall = evaluation.overall
                 improved, score, met = search.observe(
                     values=current_values,

@@ -25,8 +25,19 @@ def _client(tmp_path) -> TestClient:
     return TestClient(app)
 
 
+def _ensure_stage_total_durations(nodes: list[dict]) -> None:
+    for node in nodes:
+        subflow = node.get("subflow")
+        if subflow is None:
+            continue
+        if node.get("type") == "subprocess" and subflow.get("total_duration") is None:
+            subflow["total_duration"] = 10000
+        _ensure_stage_total_durations(subflow.get("nodes", []))
+
+
 def _create_process(client: TestClient) -> dict:
     spec = json.loads(CASE_PATH.read_text(encoding="utf-8"))
+    _ensure_stage_total_durations(spec["nodes"])
     response = client.post("/api/processes", json=spec)
     assert response.status_code == 201, response.text
     return response.json()["process"]

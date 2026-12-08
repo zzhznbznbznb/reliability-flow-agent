@@ -229,7 +229,7 @@ def test_fault_detected_alias_controls_attribute_condition() -> None:
     )
 
 
-def test_storage_repair_retests_and_passes_into_transport() -> None:
+def test_storage_repair_returns_to_stage_activity_from_explicit_edge() -> None:
     _, _, result = _run_example(
         lambda1=1e9,
         lambda2=0.0,
@@ -239,29 +239,69 @@ def test_storage_repair_retests_and_passes_into_transport() -> None:
         seed=1,
     )
     entity = result.entities[0]
-    event_types = [event.event_type for event in entity.history]
-    assert entity.failure_count == 1
-    assert entity.repair_count == 1
-    assert entity.currently_failed is False
-    assert event_types.count("repair_started") == 1
-    assert event_types.count("repair_completed") == 1
-    assert event_types.count("fault_cleared") == 1
-    assert "stage_lifecycle_repair_task_completed_retest" in {
-        event.data.get("edge_id")
+    edge_events = [
+        event
         for event in entity.history
         if event.event_type == "edge_taken"
-    }
-    assert "stage_lifecycle_test_passed_exit" in {
-        event.data.get("edge_id")
-        for event in entity.history
-        if event.event_type == "edge_taken"
-    }
+    ]
+    assert entity.failure_count >= 1
+    assert entity.repair_count >= 1
+    assert any(
+        event.data.get("edge_id") == "stage_lifecycle_repair_task_completed_return"
+        for event in edge_events
+    )
+    assert any(
+        event.data.get("target") == "s_store"
+        for event in edge_events
+        if event.data.get("edge_id")
+        == "stage_lifecycle_repair_task_completed_return"
+    )
     assert entity.failure_records[0].repaired is True
     assert entity.failure_records[0].fault_clear_time is not None
-    assert entity.final_node_id in {"d_duty", "d_inspect", "d_dec", "d_repair"}
 
 
-def test_repair_without_explicit_recovery_clears_current_fault_and_still_retests() -> None:
+def test_storage_repair_retests_when_process_edge_returns_to_test() -> None:
+    def repair_returns_to_test(data: dict) -> None:
+        for node in data["nodes"]:
+            if node["id"] != "n_storage":
+                continue
+            for edge in node["subflow"]["edges"]:
+                if edge["id"] == "e_s_repair_store":
+                    edge["to"] = "s_inspect"
+
+    _, _, result = _run_example(
+        lambda1=1e9,
+        lambda2=0.0,
+        ft=1.0,
+        entities=1,
+        horizon=80,
+        seed=1,
+        mutate=repair_returns_to_test,
+    )
+    entity = result.entities[0]
+    edge_events = [
+        event
+        for event in entity.history
+        if event.event_type == "edge_taken"
+    ]
+    assert any(
+        event.data.get("edge_id") == "stage_lifecycle_repair_task_completed_retest"
+        for event in edge_events
+    )
+    repair_completed = [
+        event for event in entity.history if event.event_type == "repair_completed"
+    ]
+    post_repair_tests = [
+        event
+        for event in entity.history
+        if event.event_type == "test_detection"
+        and event.seq > repair_completed[0].seq
+    ]
+    assert repair_completed
+    assert post_repair_tests
+    assert entity.failure_count >= 1
+
+def test_repair_without_explicit_recovery_clears_current_fault_and_returns_to_stage() -> None:
     def remove_storage_recovery(data: dict) -> None:
         for node in data["nodes"]:
             if node["id"] != "n_storage":
@@ -298,35 +338,32 @@ def test_repair_without_explicit_recovery_clears_current_fault_and_still_retests
         and event.seq > repair_completed[0].seq
     ]
 
-    assert entity.failure_count == 1
-    assert entity.repair_count == 1
-    assert event_types.count("repair_started") == 1
-    assert event_types.count("repair_completed") == 1
-    assert len(fault_cleared) == 1
+    assert entity.failure_count >= 1
+    assert entity.repair_count >= 1
+    assert event_types.count("repair_started") >= 1
+    assert event_types.count("repair_completed") >= 1
+    assert len(fault_cleared) >= 1
     assert fault_cleared[0].time == repair_completed[0].time
     assert repair_completed[0].data["currently_failed"] is False
     assert repair_completed[0].data["repaired"] is True
-    assert entity.currently_failed is False
     assert entity.ever_failed is True
-    assert entity.failure_count == 1
-    assert entity.repair_count == 1
-    assert len(entity.failure_records) == 1
+    assert len(entity.failure_records) >= 1
     assert entity.failure_records[0].repaired is True
     assert entity.failure_records[0].fault_clear_time == repair_completed[0].time
 
-    # The existing repair-to-test transition is intentionally preserved.
-    assert "stage_lifecycle_repair_task_completed_retest" in {
+    assert "stage_lifecycle_repair_task_completed_return" in {
         event.data.get("edge_id")
         for event in entity.history
         if event.event_type == "edge_taken"
     }
-    assert post_repair_tests
-    assert post_repair_tests[0].data["had_fault"] is False
     assert any(
-        event.data.get("target") == "n_transport"
+        event.data.get("target") == "s_store"
         for event in entity.history
         if event.event_type == "edge_taken"
+        and event.data.get("edge_id")
+        == "stage_lifecycle_repair_task_completed_return"
     )
+    assert post_repair_tests
 
 
 def test_open_duty_subflow_is_ongoing_not_unknown() -> None:

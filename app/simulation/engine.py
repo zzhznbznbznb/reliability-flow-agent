@@ -26,11 +26,13 @@ from app.domain.reliability_ir import (
     lambda_unit_for_simulation_unit,
 )
 from app.domain.reliability_validation import validate_reliability
+from app.domain.time_semantics import build_node_time_semantics
 from app.domain.validation import CONFIG_PENDING_CODES, validate_process
 from app.simulation.config import (
     DEFAULT_LIMITS,
     SimulationConfig,
     SimulationLimits,
+    convert_time,
 )
 from app.simulation.errors import (
     SimulationRuntimeError,
@@ -39,6 +41,7 @@ from app.simulation.errors import (
 from app.simulation.models import (
     EntitySimulationResult,
     FailureRecord,
+    RUNTIME_SEMANTIC_VERSION,
     ReliabilitySample,
     SimulationEvent,
     SimulationIssue,
@@ -51,6 +54,52 @@ from app.simulation.rng import (
     RELIABILITY_STREAM,
     make_stream_rng,
 )
+
+
+def _distribution(config: ReliabilityNodeConfig) -> str:
+    return getattr(config, "distribution", "exponential")
+
+
+def _weibull_exponent(t: float, beta: float, eta: float) -> float:
+    """Return (t/eta)**beta in log space with a finite safety cap."""
+
+    if t <= 0:
+        return 0.0
+    if eta <= 0 or beta <= 0:
+        raise ValueError("Weibull eta and beta must be positive")
+    log_value = beta * math.log(t / eta)
+    if log_value > 700.0:
+        return math.exp(700.0)
+    if log_value < -745.0:
+        return 0.0
+    return math.exp(log_value)
+
+
+def _weibull_reliability(t: float, beta: float, eta: float) -> float:
+    return math.exp(-_weibull_exponent(t, beta, eta))
+
+
+def _exponential_cumulative_failure_probability(
+    lam: float, elapsed: float
+) -> float:
+    """P_fail(t) = 1 - exp(-lambda * t) for cumulative exposure t."""
+
+    if lam <= 0 or elapsed <= 0:
+        return 0.0
+    return min(1.0, max(0.0, -math.expm1(-lam * elapsed)))
+
+
+def _weibull_cumulative_failure_probability(
+    elapsed: float,
+    beta: float,
+    eta: float,
+) -> float:
+    """Weibull cumulative failure probability at cumulative exposure t."""
+
+    if elapsed <= 0:
+        return 0.0
+    exponent = _weibull_exponent(elapsed, beta, eta)
+    return min(1.0, max(0.0, -math.expm1(-exponent)))
 
 
 @dataclass
@@ -72,6 +121,7 @@ class _StageLifecycle:
     end_node_ids: list[str]
     open_ended: bool
     total_duration: float | None = None
+    repair_return_node_id: str | None = None
 
 
 @dataclass
@@ -93,6 +143,7 @@ class _EntityRuntime:
     stopped: bool = False
     stopped_reason: str | None = None
     pending_completion_time: float | None = None
+    scheduled_task_duration: float | None = None
     entry_token: int = 0
     pending_failure_time: float | None = None
     pending_failure_node_id: str | None = None
@@ -105,7 +156,10 @@ class _EntityRuntime:
     repair_active: bool = False
     repair_start_recorded: bool = False
     test_detected: bool = False
-    stage_exposure: dict[str, float] = field(default_factory=dict)
+    # Storage and duty stages share this clock; independent stages use
+    # ``stage_isolated_exposure`` keyed by their own block id.
+    stage_shared_exposure: float = 0.0
+    stage_isolated_exposure: dict[str, float] = field(default_factory=dict)
     stage_exit_after_repair: set[str] = field(default_factory=set)
     failure_records: list[FailureRecord] = field(default_factory=list)
     test_records: list[TestRecord] = field(default_factory=list)
@@ -160,6 +214,20 @@ def _is_duty_stage(node: ProcessNode) -> bool:
     return "值班" in node.name or "duty" in node.id.lower()
 
 
+def _is_storage_stage(node: ProcessNode) -> bool:
+    return "贮存" in node.name or "storage" in node.id.lower()
+
+
+def _uses_shared_stage_exposure(node: ProcessNode) -> bool:
+    """Storage and duty stages deliberately share one cumulative exposure.
+
+    Any other stage subprocess keeps its own cumulative exposure so that it can
+    never inherit the age of an unrelated stage.
+    """
+
+    return _is_storage_stage(node) or _is_duty_stage(node)
+
+
 def _iter_subflow_nodes(node: ProcessNode) -> list[ProcessNode]:
     if node.subflow is None:
         return []
@@ -210,6 +278,9 @@ class SimulationRuntime:
         self.stage_lifecycle_by_decision: dict[str, _StageLifecycle] = {}
         self.stage_lifecycle_by_repair: dict[str, _StageLifecycle] = {}
         self._index_reliability_modules()
+        self.time_semantics = build_node_time_semantics(
+            process, reliability
+        )
         self._entities: list[_EntityRuntime] = []
         self._events: list[SimulationEvent] = []
         self._reliability_samples: list[ReliabilitySample] = []
@@ -255,6 +326,7 @@ class SimulationRuntime:
         self.stage_lifecycles = []
         self.stage_lifecycle_by_decision = {}
         self.stage_lifecycle_by_repair = {}
+        self.stage_lifecycle_by_block = {}
         if self.reliability is None:
             return
         for config in self.reliability.nodes:
@@ -304,21 +376,42 @@ class SimulationRuntime:
             )
             if decision is None:
                 continue
+            stage_task_id = (
+                getattr(config, "stage_task_id", None)
+                or _first_stage_task(block).id
+            )
+            repair_targets = [
+                edge.target
+                for edge in block.subflow.edges
+                if edge.source == repair.id
+                and edge.kind in {"normal", "default"}
+            ]
+            if stage_task_id in repair_targets:
+                repair_return_node_id = stage_task_id
+            elif test.id in repair_targets:
+                repair_return_node_id = test.id
+            elif repair_targets:
+                repair_return_node_id = repair_targets[0]
+            else:
+                # Legacy models without an explicit repair edge keep the
+                # historical retest behavior; readiness warns separately.
+                repair_return_node_id = test.id
             lifecycle = _StageLifecycle(
                 block_id=block_id,
                 block_name=block.name,
-                stage_task_id=getattr(config, "stage_task_id", None)
-                or _first_stage_task(block).id,
+                stage_task_id=stage_task_id,
                 test_node_id=test.id,
                 repair_node_id=repair.id,
                 decision_node_id=decision,
                 end_node_ids=list(block.subflow.end_node_ids),
                 open_ended=_is_duty_stage(block),
                 total_duration=block.subflow.total_duration,
+                repair_return_node_id=repair_return_node_id,
             )
             self.stage_lifecycles.append(lifecycle)
             self.stage_lifecycle_by_decision[decision] = lifecycle
             self.stage_lifecycle_by_repair[repair.id] = lifecycle
+            self.stage_lifecycle_by_block[block_id] = lifecycle
 
     def _stage_total_reached(
         self,
@@ -371,7 +464,15 @@ class SimulationRuntime:
                 target = self._stage_exit_target(lifecycle)
                 if target is not None:
                     return target, "total_duration_exit_after_repair"
-            return lifecycle.test_node_id, "repair_task_completed_retest"
+            return_target = (
+                lifecycle.repair_return_node_id or lifecycle.test_node_id
+            )
+            reason = (
+                "repair_task_completed_retest"
+                if return_target == lifecycle.test_node_id
+                else "repair_task_completed_return"
+            )
+            return return_target, reason
         return None
 
     def run(self) -> SimulationResult:
@@ -455,7 +556,9 @@ class SimulationRuntime:
     # --------------------------------------------------------------- validation
     def _validate(self) -> None:
         issues: list[SimulationIssue] = []
-        process_result = validate_process(self.process)
+        process_result = validate_process(
+            self.process, reliability=self.reliability
+        )
         if not process_result.valid:
             issues.extend(
                 SimulationIssue(
@@ -534,21 +637,25 @@ class SimulationRuntime:
                     continue
                 if not config.participates:
                     continue
-                if config.lambda_per_day is None:
-                    continue
-                if config.lambda_unit != expected_unit:
-                    issues.append(
-                        SimulationIssue(
-                            code="reliability_lambda_unit_mismatch",
-                            message=(
-                                f"节点 {config.node_id} 的 lambda 单位 "
-                                f"{config.lambda_unit} 与仿真单位 "
-                                f"{self.config.simulation_unit} 不一致"
-                            ),
-                            node_id=config.node_id,
-                            field="lambda_unit",
+                if _distribution(config) == "weibull":
+                    if config.beta is None or config.eta is None:
+                        continue
+                else:
+                    if config.lambda_per_day is None:
+                        continue
+                    if config.lambda_unit != expected_unit:
+                        issues.append(
+                            SimulationIssue(
+                                code="reliability_lambda_unit_mismatch",
+                                message=(
+                                    f"节点 {config.node_id} 的 lambda 单位 "
+                                    f"{config.lambda_unit} 与仿真单位 "
+                                    f"{self.config.simulation_unit} 不一致"
+                                ),
+                                node_id=config.node_id,
+                                field="lambda_unit",
+                            )
                         )
-                    )
 
             stage_tasks: dict[str, str] = {}
             for config in self.reliability.nodes:
@@ -737,6 +844,7 @@ class SimulationRuntime:
         entity.node_enter_time = time
         entity.node_elapsed_time = 0.0
         entity.pending_completion_time = None
+        entity.scheduled_task_duration = None
         entity.entry_token += 1
         entity.pending_failure_time = None
         entity.pending_failure_node_id = None
@@ -808,6 +916,10 @@ class SimulationRuntime:
                     entity_id=entity.entity_id,
                     node_id=node_id,
                 )
+            duration = self._cap_stage_task_duration(
+                entity, node, time, duration
+            )
+            entity.scheduled_task_duration = duration
             completion_time = time + duration
             entity.pending_completion_time = completion_time
             self._arm_reliability_for_task(
@@ -824,14 +936,53 @@ class SimulationRuntime:
 
         self._complete_node(entity, node_id, time)
 
+    def _cap_stage_task_duration(
+        self,
+        entity: _EntityRuntime,
+        node: ProcessNode,
+        time: float,
+        duration: float,
+    ) -> float:
+        """Do not let a non-repair task run unbounded past its stage deadline."""
+
+        lifecycle = None
+        for block_id in reversed(self.node_scope.get(node.id, ())):
+            lifecycle = self.stage_lifecycle_by_block.get(block_id)
+            if lifecycle is not None:
+                break
+        if lifecycle is None or lifecycle.total_duration is None:
+            return duration
+        if _is_repair_node(node):
+            return duration
+        frame = next(
+            (
+                item
+                for item in reversed(entity.scope_stack)
+                if item.block_node_id == lifecycle.block_id
+            ),
+            None,
+        )
+        if frame is None:
+            return duration
+        remaining = max(
+            0.0,
+            float(lifecycle.total_duration)
+            - max(0.0, time - frame.entry_time),
+        )
+        return min(duration, remaining)
+
     def _effective_task_duration(self, node: ProcessNode) -> float | None:
+        task_kind = self.time_semantics.kind_for(node.id)
         test_config = self.test_config_by_node.get(node.id)
-        if test_config is not None:
-            if test_config.test_time is not None:
+        if task_kind == "test" or test_config is not None:
+            if test_config is not None and test_config.test_time is not None:
                 return float(test_config.test_time)
             if node.duration is None:
                 return 0.0
+            return float(node.duration)
         if node.duration is None:
+            if task_kind == "ordinary_task":
+                return 0.0
             return None
         return float(node.duration)
 
@@ -1063,10 +1214,16 @@ class SimulationRuntime:
             return
 
         entity.node_elapsed_time = (
-            self._effective_task_duration(node) or 0.0
+            (
+                entity.scheduled_task_duration
+                if entity.scheduled_task_duration is not None
+                else self._effective_task_duration(node)
+            )
+            or 0.0
             if node.type == "task"
             else 0.0
         )
+        entity.scheduled_task_duration = None
         entity.pending_completion_time = None
 
         if node.type == "task":
@@ -1316,6 +1473,66 @@ class SimulationRuntime:
                 stack.append(edge.target)
         return False
 
+    def _stage_uses_shared_exposure(self, block_id: str) -> bool:
+        block = self.node_by_id.get(block_id)
+        if block is None:
+            # Unknown host: fall back to the historical shared behaviour.
+            return True
+        return _uses_shared_stage_exposure(block)
+
+    def _stage_exposure_value(
+        self, entity: _EntityRuntime, block_id: str
+    ) -> float:
+        if self._stage_uses_shared_exposure(block_id):
+            return float(entity.stage_shared_exposure)
+        return float(entity.stage_isolated_exposure.get(block_id, 0.0))
+
+    def _set_stage_exposure_value(
+        self,
+        entity: _EntityRuntime,
+        block_id: str,
+        value: float,
+    ) -> None:
+        if self._stage_uses_shared_exposure(block_id):
+            entity.stage_shared_exposure = float(value)
+        else:
+            entity.stage_isolated_exposure[block_id] = float(value)
+
+    def _reset_shared_failure_exposure(
+        self,
+        entity: _EntityRuntime,
+        node: ProcessNode,
+        time: float,
+        *,
+        source: str,
+    ) -> None:
+        lifecycle = self.stage_lifecycle_by_repair.get(node.id)
+        block_id = lifecycle.block_id if lifecycle else None
+        if block_id is not None and not self._stage_uses_shared_exposure(
+            block_id
+        ):
+            previous_exposure = float(
+                entity.stage_isolated_exposure.get(block_id, 0.0)
+            )
+            entity.stage_isolated_exposure[block_id] = 0.0
+            scope = "isolated"
+        else:
+            previous_exposure = entity.stage_shared_exposure
+            entity.stage_shared_exposure = 0.0
+            scope = "shared"
+        self._record(
+            entity,
+            "stage_exposure_reset",
+            time,
+            node.id,
+            {
+                "block_id": block_id,
+                "previous_exposure": previous_exposure,
+                "source": source,
+                "scope": scope,
+            },
+        )
+
     def _maybe_complete_repair(
         self,
         entity: _EntityRuntime,
@@ -1325,6 +1542,16 @@ class SimulationRuntime:
         was_failed: bool,
     ) -> None:
         if not entity.repair_pending:
+            if node.type == "task" and _is_repair_node(node):
+                # A repair task can be reached directly (for example an
+                # explicit repair branch). Completion must reset the shared
+                # failure age even when no failure-pending flag was set.
+                self._reset_shared_failure_exposure(
+                    entity,
+                    node,
+                    time,
+                    source="repair_completed_without_active_failure",
+                )
             return
         if node.type == "end" and not entity.scope_stack:
             self._record(
@@ -1400,23 +1627,12 @@ class SimulationRuntime:
                 "failure_time": record.failure_time if record else None,
             },
         )
-        lifecycle = self.stage_lifecycle_by_repair.get(node.id)
-        if lifecycle is not None:
-            previous_exposure = entity.stage_exposure.get(
-                lifecycle.block_id, 0.0
-            )
-            entity.stage_exposure[lifecycle.block_id] = 0.0
-            self._record(
-                entity,
-                "stage_exposure_reset",
-                time,
-                node.id,
-                {
-                    "block_id": lifecycle.block_id,
-                    "previous_exposure": previous_exposure,
-                    "source": "repair_completed",
-                },
-            )
+        self._reset_shared_failure_exposure(
+            entity,
+            node,
+            time,
+            source="repair_completed",
+        )
 
     # -------------------------------------------------------------- reliability
     def _open_failure_record(
@@ -1432,8 +1648,13 @@ class SimulationRuntime:
         entity: _EntityRuntime,
         node_id: str,
         failure_time: float,
-        lam: float,
+        lam: float | None,
         *,
+        distribution: str = "exponential",
+        beta: float | None = None,
+        eta: float | None = None,
+        eta_unit: str | None = None,
+        step_failure_probability: float | None = None,
         stage_task_id: str | None = None,
         event_time: float | None = None,
         partial: bool = False,
@@ -1452,6 +1673,11 @@ class SimulationRuntime:
             node_id=node_id,
             stage_task_id=stage_task_id,
             failure_lambda=lam,
+            distribution=distribution,
+            beta=beta,
+            eta=eta,
+            eta_unit=eta_unit,
+            step_failure_probability=step_failure_probability,
         )
         entity.failure_records.append(record)
         self._record(
@@ -1466,6 +1692,10 @@ class SimulationRuntime:
                 "failure_time": failure_time,
                 "stage_task_id": stage_task_id,
                 "sampling_mode": sampling_mode,
+                "distribution": distribution,
+                "beta": beta,
+                "eta": eta,
+                "step_failure_probability": step_failure_probability,
             },
         )
         return record
@@ -1495,10 +1725,25 @@ class SimulationRuntime:
                 },
             )
             return
+        distribution = _distribution(config)
         lam = float(config.lambda_per_day or 0.0)
+        beta = (
+            float(config.beta)
+            if distribution == "weibull" and config.beta is not None
+            else None
+        )
+        eta = (
+            convert_time(
+                float(config.eta),
+                (config.eta_unit or config.lambda_unit).removeprefix("per_"),
+                self.config.simulation_unit,
+            )
+            if distribution == "weibull" and config.eta is not None
+            else None
+        )
         step = float(self.config.reliability_step_effective)
         start_time = entity.node_enter_time
-        exposure_start = float(entity.stage_exposure.get(host_node_id, 0.0))
+        exposure_start = self._stage_exposure_value(entity, host_node_id)
         elapsed = exposure_start
         visit_elapsed = 0.0
         step_index = 0
@@ -1519,8 +1764,26 @@ class SimulationRuntime:
             elapsed += length
             step_index += 1
             random_value = entity.reliability_rng.random()
-            reliability = math.exp(-lam * elapsed)
-            failed = random_value > reliability
+            if distribution == "weibull":
+                if beta is None or eta is None:
+                    raise SimulationRuntimeError(
+                        "invalid_weibull_parameters",
+                        f"阶段 {host_node_id} 缺少有效的 Weibull 参数",
+                        entity_id=entity.entity_id,
+                        node_id=host_node_id,
+                    )
+                reliability = _weibull_reliability(elapsed, beta, eta)
+                step_probability = _weibull_cumulative_failure_probability(
+                    elapsed, beta, eta
+                )
+            else:
+                reliability = math.exp(-lam * elapsed)
+                step_probability = (
+                    _exponential_cumulative_failure_probability(
+                        lam, elapsed
+                    )
+                )
+            failed = random_value < step_probability
             sample_time = start_time + visit_elapsed
             self._reliability_sample_count += 1
             self._reliability_samples.append(
@@ -1528,7 +1791,19 @@ class SimulationRuntime:
                     entity_id=entity.entity_id,
                     node_id=host_node_id,
                     time=sample_time,
-                    lambda_per_day=lam,
+                    lambda_per_day=(
+                        lam if distribution == "exponential" else None
+                    ),
+                    distribution=distribution,
+                    beta=beta,
+                    eta=eta,
+                    eta_unit=(
+                        self.config.simulation_unit
+                        if distribution == "weibull"
+                        else None
+                    ),
+                    step_failure_probability=step_probability,
+                    probability_semantics="cumulative_exposure",
                     exposure_time=length,
                     reliability_probability=reliability,
                     random_value=random_value,
@@ -1547,7 +1822,7 @@ class SimulationRuntime:
             if failed:
                 failure_time = sample_time
                 failure_random = random_value
-                failure_probability = reliability
+                failure_probability = step_probability
                 break
         self._record(
             entity,
@@ -1556,8 +1831,16 @@ class SimulationRuntime:
             host_node_id,
             {
                 "stage_task_id": node.id,
-                "lambda": lam,
+                "distribution": distribution,
+                "lambda": lam if distribution == "exponential" else None,
                 "lambda_unit": config.lambda_unit,
+                "beta": beta,
+                "eta": eta,
+                "eta_unit": (
+                    self.config.simulation_unit
+                    if distribution == "weibull"
+                    else None
+                ),
                 "step": step,
                 "step_unit": self.config.simulation_unit,
                 "step_input": self.config.reliability_step,
@@ -1577,16 +1860,26 @@ class SimulationRuntime:
                 "failure_time": failure_time,
                 "failure_random": failure_random,
                 "failure_probability": failure_probability,
+                "probability_semantics": "cumulative_exposure",
                 "partial": partial,
             },
         )
-        entity.stage_exposure[host_node_id] = elapsed
+        self._set_stage_exposure_value(entity, host_node_id, elapsed)
         if failure_time is not None:
             self._register_failure(
                 entity,
                 host_node_id,
                 failure_time,
-                lam,
+                lam if distribution == "exponential" else None,
+                distribution=distribution,
+                beta=beta,
+                eta=eta,
+                eta_unit=(
+                    self.config.simulation_unit
+                    if distribution == "weibull"
+                    else None
+                ),
+                step_failure_probability=failure_probability,
                 stage_task_id=node.id,
                 event_time=completion_time,
                 partial=partial,
@@ -2313,7 +2606,7 @@ class SimulationRuntime:
             reliability_id=reliability.reliability_id,
             reliability_revision=reliability.revision,
             runtime_semantic_version=(
-                "stepwise-detection/1.0"
+                RUNTIME_SEMANTIC_VERSION
                 if self.stage_task_config
                 else (
                     "time-to-failure/1.0"

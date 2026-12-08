@@ -624,11 +624,27 @@ code {
   flex: 1;
   min-height: 220px;
   position: relative;
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--line);
   border-radius: 16px;
   overflow: hidden;
   background: var(--canvas);
   box-shadow: 0 4px 16px rgba(37, 61, 95, 0.05);
+}
+
+.canvas-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.canvas-content {
+  position: relative;
+  min-width: 100%;
+  min-height: 100%;
 }
 
 .canvas-card .react-flow {
@@ -3519,4 +3535,23 @@ body {
   .project-grid.project-grid-all {
     grid-template-columns: 1fr;
   }
+}
+
+.project-process-switcher {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  margin: 0 0 16px;
+  flex-wrap: wrap;
+}
+
+.project-process-switcher .field {
+  min-width: 280px;
+  margin: 0;
+}
+
+.project-process-switcher .help {
+  flex: 1;
+  min-width: 260px;
+  margin: 0;
 }

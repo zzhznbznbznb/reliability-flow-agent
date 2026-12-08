@@ -10,6 +10,8 @@ import {
 } from "../simulation";
 import { unitLabel } from "../project.js";
 
+const CURRENT_RUNTIME_SEMANTIC_VERSION = "stepwise-cumulative/2.0";
+
 const PHASE_LABELS = {
   idle: "未运行",
   preparing: "准备中",
@@ -82,16 +84,27 @@ function NodeTable({ nodes, unit }) {
     per_month: `次/${unitLabel("month")}`,
     per_year: `次/${unitLabel("year")}`,
   };
+  const parameterLabel = (node) => {
+    if (node.distribution === "weibull") {
+      return `Weibull β=${formatNumber(node.beta, 4)} · η=${formatNumber(
+        node.eta,
+        4,
+      )} ${unit}`;
+    }
+    return `指数 λ=${node.lambda ?? "—"} ${
+      lambdaLabels[node.lambda_unit] || node.lambda_unit || ""
+    }`;
+  };
   return (
     <div className="result-section">
       <div className="section-heading">
         <h3>可靠性节点 / 阶段指标</h3>
-        <span className="section-note">实际统计与理论指标分列</span>
+        <span className="section-note">实际统计与理论指标分离</span>
       </div>
       <p className="help">
-        阶段节点按 p_k=1-exp(-λ×elapsed_time) 逐步模型计算；设备理论生存概率是该设备
-        各次阶段访问生存概率的乘积，partial 访问使用截至仿真结束的观测暴露。
-        访问序列受故障结果影响，因此不再输出阶段联合无故障概率。
+        指数分布按累计暴露故障概率 P_fail(t)=1-exp(-λ×t) 抽样，Weibull 按
+        P_fail(t)=1-exp(-((t/η)^β)) 抽样。t 是贮存和值班共享的累计暴露时间；
+        累计越久当步故障概率越高，维修完成后才清零。
       </p>
       {nodes.length === 0 ? (
         <p className="issues-empty">没有参与可靠性计算的节点。</p>
@@ -103,12 +116,12 @@ function NodeTable({ nodes, unit }) {
                 <th>节点</th>
                 <th>类型</th>
                 <th>阶段主任务</th>
-                <th>λ</th>
+                <th>分布参数</th>
                 <th>访问</th>
                 <th>抽样</th>
                 <th>故障</th>
                 <th>实际故障频率</th>
-                <th>设备平均理论生存概率</th>
+                <th>设备平均理论可靠度</th>
               </tr>
             </thead>
             <tbody>
@@ -125,12 +138,7 @@ function NodeTable({ nodes, unit }) {
                       : ""}
                   </td>
                   <td>{node.stage_task_id || "—"}</td>
-                  <td>
-                    {node.lambda}
-                    <div className="table-subtext">
-                      {lambdaLabels[node.lambda_unit] || node.lambda_unit}
-                    </div>
-                  </td>
+                  <td>{parameterLabel(node)}</td>
                   <td>{node.visit_count}</td>
                   <td>{node.sample_count}</td>
                   <td>{node.failure_count}</td>
@@ -143,7 +151,7 @@ function NodeTable({ nodes, unit }) {
         </div>
       )}
       <p className="help">
-        仿真单位：{unit}。阶段故障率单位必须与仿真单位一致。
+        仿真单位：{unit}；阶段分布参数已按仿真单位换算。指数与 Weibull 共用同一阶段累计年龄。
       </p>
     </div>
   );
@@ -267,6 +275,8 @@ function averageMetric(iterations, key) {
 
 const PARAMETER_TYPE_LABELS = {
   stage_lambda: "λ",
+  stage_weibull_beta: "Weibull β（形状参数）",
+  stage_weibull_eta: "Weibull η（尺度参数）",
   detection_rate: "Ft",
   repair_duration: "维修时间",
 };
@@ -282,15 +292,29 @@ const PARAMETER_UNIT_LABELS = {
   year: "年",
 };
 
+const WEIBULL_ETA_UNIT_LABELS = {
+  per_hour: "小时",
+  per_day: "天",
+  per_month: "月",
+  per_year: "年",
+};
+
+function parameterUnitLabel(parameter) {
+  const rawUnit = parameter?.unit;
+  if (!rawUnit) return "";
+  if (parameter?.parameter_type === "stage_weibull_eta") {
+    return WEIBULL_ETA_UNIT_LABELS[rawUnit] || rawUnit;
+  }
+  return PARAMETER_UNIT_LABELS[rawUnit] || rawUnit;
+}
+
 function parameterLabel(parameter) {
   const typeLabel =
     PARAMETER_TYPE_LABELS[parameter?.parameter_type] ||
     parameter?.parameter_type ||
     "参数";
-  const rawUnit = parameter?.unit;
-  const unit = rawUnit
-    ? `（${PARAMETER_UNIT_LABELS[rawUnit] || rawUnit}）`
-    : "";
+  const unitLabelText = parameterUnitLabel(parameter);
+  const unit = unitLabelText ? `（${unitLabelText}）` : "";
   return `${parameter?.node_name || parameter?.node_id || "节点"} · ${typeLabel}${unit}`;
 }
 
@@ -309,6 +333,8 @@ const OPTIMIZATION_STOP_REASON_LABELS = {
 const OPTIMIZATION_PHASE_LABELS = {
   feasibility: "寻找达标方案",
   stage_lambda: "优化故障率 λ",
+  stage_weibull_eta: "优化 Weibull η",
+  stage_weibull_beta: "优化 Weibull β",
   repair_duration: "优化维修时间",
   detection_rate: "优化检测率 Ft",
   complete: "搜索完成",
@@ -316,6 +342,8 @@ const OPTIMIZATION_PHASE_LABELS = {
 
 const OPTIMIZATION_PRIORITY_LABELS = {
   stage_lambda: "1 · 故障率 λ 最大化",
+  stage_weibull_eta: "Weibull η 最小化（提高风险暴露）",
+  stage_weibull_beta: "Weibull β 按指标裕度择优（非单调）",
   repair_duration: "2 · 维修时间最大化",
   detection_rate: "3 · 检测率 Ft 最小化",
 };
@@ -328,12 +356,19 @@ function optimizationStopReasonLabel(reason) {
   );
 }
 
-function OptimizationSummary({ job }) {
+function OptimizationSummary({ job, iterations = [] }) {
   if (!job) return null;
-  const terminal = ["completed", "cancelled", "interrupted", "failed"].includes(
-    job.status,
+  const iterationRows =
+    (iterations || []).length > 0
+      ? iterations
+      : job.iteration_summaries || [];
+  const completedCount =
+    iterationRows.length || job.completed_iterations || 0;
+  const averageReliability = averageMetric(
+    iterationRows,
+    "overall_reliability",
   );
-  if (!terminal) return null;
+  const averageReadiness = averageMetric(iterationRows, "readiness");
   const initialById = new Map(
     (job.initial_parameters || []).map((item) => [item.parameter_id, item]),
   );
@@ -350,10 +385,17 @@ function OptimizationSummary({ job }) {
     value === null || value === undefined
       ? "未设置"
       : formatPercent(Number(value), 4);
+  const running = ["pending", "running"].includes(job.status);
   const met = job.targets_met === true;
   const pending = job.targets_met === null || job.targets_met === undefined;
-  const statusTone = met ? "good" : pending ? "warn" : "bad";
-  const statusLabel = met ? "目标达成" : pending ? "目标待确认" : "目标未达成";
+  const statusTone = running ? "warn" : met ? "good" : pending ? "warn" : "bad";
+  const statusLabel = running
+    ? "优化进行中"
+    : met
+      ? "目标达成"
+      : pending
+        ? "目标待确认"
+        : "目标未达成";
 
   return (
     <div className="result-section">
@@ -362,16 +404,40 @@ function OptimizationSummary({ job }) {
         <span className={`pill ${statusTone}`}>{statusLabel}</span>
       </div>
       <div className="metric-grid">
-        <MetricCard
-          label="最终装备使用可靠度"
-          value={formatPercent(job.best_overall_reliability, 4)}
-          note={`目标：${targetText(targets.overall_reliability_min)}`}
-        />
-        <MetricCard
-          label="最终战备完好率"
-          value={formatPercent(job.best_readiness, 4)}
-          note={`目标：${targetText(targets.readiness_min)}`}
-        />
+        <div className="metric-card">
+          <span className="metric-label">装备使用可靠度</span>
+          <strong className="metric-value">
+            最优值 {formatPercent(job.best_overall_reliability, 4)}
+          </strong>
+          <span className="metric-note">
+            {completedCount > 0
+              ? `${completedCount} 轮平均值：${formatPercent(
+                  averageReliability,
+                  4,
+                )}`
+              : "暂无已完成轮次平均值"}
+          </span>
+          <span className="metric-note">
+            目标值：{targetText(targets.overall_reliability_min)}
+          </span>
+        </div>
+        <div className="metric-card">
+          <span className="metric-label">战备完好率</span>
+          <strong className="metric-value">
+            最优值 {formatPercent(job.best_readiness, 4)}
+          </strong>
+          <span className="metric-note">
+            {completedCount > 0
+              ? `${completedCount} 轮平均值：${formatPercent(
+                  averageReadiness,
+                  4,
+                )}`
+              : "暂无已完成轮次平均值"}
+          </span>
+          <span className="metric-note">
+            目标值：{targetText(targets.readiness_min)}
+          </span>
+        </div>
       </div>
       <p className="agent-proposal-meta">
         实际仿真 {job.completed_iterations || 0} 轮
@@ -387,6 +453,9 @@ function OptimizationSummary({ job }) {
         {job.search_completed
           ? "。搜索已按当前精度完成。"
           : "。这不是全局最优声明。"}
+      </p>
+      <p className="agent-proposal-meta">
+        运行语义：{job.runtime_semantic_version || "旧记录未记录"}
       </p>
       {rows.length > 0 && (
         <div className="table-scroll">
@@ -494,12 +563,6 @@ function OptimizationIterationTable({ iterations, job, unit }) {
   );
 }
 
-const CYCLE_METHOD_LABELS = {
-  simple_cycle: "结构单次通过",
-  upper_bound: "保守上界",
-  mixed: "混合估算",
-};
-
 function TimePlanSummary({ job, unit }) {
   const plan = job?.time_plan;
   if (!plan) {
@@ -519,9 +582,6 @@ function TimePlanSummary({ job, unit }) {
     plan.estimated_duration ??
     plan.total_duration ??
     job?.simulation_total_time;
-  const baseDuration =
-    plan.base_duration ?? plan.total_duration ?? estimatedDuration;
-  const safetyFactor = plan.safety_factor ?? 1.2;
   const hasStatus = typeof plan.status === "string";
   const approximate =
     plan.status === "approximate" || plan.approximate === true;
@@ -531,8 +591,6 @@ function TimePlanSummary({ job, unit }) {
       ? "近似估算"
       : "估算成功";
   const statusTone = !hasStatus ? "" : approximate ? "warn" : "good";
-  const cycles = plan.cycle_regions || [];
-  const warnings = plan.warnings || [];
   return (
     <div className="result-section">
       <div className="section-heading">
@@ -550,52 +608,7 @@ function TimePlanSummary({ job, unit }) {
             2,
           )} ${unitLabel(planUnit)}`}
         />
-        <MetricCard
-          label="基础估算时间"
-          value={`${formatNumber(baseDuration, 2)} ${unitLabel(planUnit)}`}
-          note={`安全系数 ${formatNumber(safetyFactor, 2)}`}
-        />
       </div>
-      {cycles.length > 0 && (
-        <div className="table-scroll">
-          <table className="result-table">
-            <thead>
-              <tr>
-                <th>循环区域</th>
-                <th>估算方法</th>
-                <th>单次通过时间</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cycles.map((cycle, index) => (
-                <tr key={`${cycle.node_ids?.join("-") || "cycle"}-${index}`}>
-                  <td>
-                    {(cycle.scope_path || []).length > 0
-                      ? `作用域 ${cycle.scope_path.join(" / ")}`
-                      : "顶层流程"}
-                    <div className="table-subtext">
-                      {(cycle.node_ids || []).join(", ")}
-                    </div>
-                  </td>
-                  <td>
-                    {CYCLE_METHOD_LABELS[cycle.method] || cycle.method}
-                  </td>
-                  <td>
-                    {formatNumber(cycle.duration, 2)} {unitLabel(planUnit)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {warnings.length > 0 && (
-        <ul className="readiness-issues">
-          {warnings.map((warning, index) => (
-            <li key={`${warning}-${index}`}>{warning}</li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }
@@ -606,6 +619,10 @@ function ResultView({
   optimizationJob = null,
   unit = "day",
 }) {
+  const runtimeVersion = result?.simulation?.runtime_semantic_version;
+  const legacyRuntime =
+    runtimeVersion &&
+    runtimeVersion !== CURRENT_RUNTIME_SEMANTIC_VERSION;
   const manualOverall = result?.evaluation?.overall || null;
   const manualUnit = result?.simulation?.simulation_unit || unit;
   const averageReliability = averageMetric(
@@ -625,6 +642,12 @@ function ResultView({
 
   return (
     <div className="simulation-results">
+      {legacyRuntime && (
+        <p className="help warn-text">
+          该实验使用旧运行语义版本 {runtimeVersion}，不可与当前{" "}
+          {CURRENT_RUNTIME_SEMANTIC_VERSION} 实验直接比较。
+        </p>
+      )}
       {showManualCards && (
         <div className="metric-grid">
           <MetricCard
@@ -651,18 +674,21 @@ function ResultView({
       {showAverageCards && (
         <div className="metric-grid">
           <MetricCard
-            label="装备使用可靠度（实际）"
+            label="平均装备使用可靠度"
             value={formatPercent(averageReliability, 4)}
-            note={`自动优化已完成 ${optimizationIterations.length} 轮平均`}
+            note={`基于已完成 ${optimizationIterations.length} 轮优化结果的平均值`}
           />
           <MetricCard
-            label="战备完好度（时间口径）"
+            label="平均战备完好率"
             value={formatPercent(averageReadiness, 4)}
-            note={`自动优化已完成 ${optimizationIterations.length} 轮平均`}
+            note={`基于已完成 ${optimizationIterations.length} 轮优化结果的平均值`}
           />
         </div>
       )}
-      <OptimizationSummary job={optimizationJob} />
+      <OptimizationSummary
+        job={optimizationJob}
+        iterations={optimizationIterations}
+      />
       <OptimizationIterationTable
         iterations={optimizationIterations}
         job={optimizationJob}
@@ -679,6 +705,12 @@ function ExperimentHistory({
   onLoad,
   loadingResultId,
 }) {
+  const runtimeVersions = new Set(
+    (experiments || []).map(
+      (item) => item.runtime_semantic_version || "unknown",
+    ),
+  );
+  const mixedRuntimeVersions = runtimeVersions.size > 1;
   return (
     <div className="result-section experiment-history">
       <div className="section-heading">
@@ -687,6 +719,11 @@ function ExperimentHistory({
           {loading ? "加载中…" : "刷新"}
         </button>
       </div>
+      {mixedRuntimeVersions && (
+        <p className="help warn-text">
+          当前历史中存在不同运行语义版本，指标不可直接横向比较。
+        </p>
+      )}
       {experiments.length === 0 ? (
         <p className="issues-empty">还没有已保存的实验结果。</p>
       ) : (
@@ -703,6 +740,9 @@ function ExperimentHistory({
               <span className="experiment-meta">
                 {item.process_name || item.process_id} · v{item.process_version} ·
                 Reliability r{item.reliability_revision}
+              </span>
+              <span className="experiment-meta">
+                运行语义：{item.runtime_semantic_version || "旧记录未记录"}
               </span>
               <span className="experiment-meta">
                 {new Date(item.created_at).toLocaleString()} · 目标{" "}
@@ -733,6 +773,7 @@ export default function SimulationPanel({
   project,
   projectValidation,
   reliabilityReadiness,
+  reliabilityDraftDirty = false,
   validationState,
   form,
   onFormChange,
@@ -797,6 +838,7 @@ export default function SimulationPanel({
   const canRun =
     Boolean(processId) &&
     !dirty &&
+    !reliabilityDraftDirty &&
     reliabilityStatus === "bound" &&
     projectReady &&
     parametersReady &&
@@ -820,6 +862,7 @@ export default function SimulationPanel({
   const canOptimize =
     Boolean(processId) &&
     !dirty &&
+    !reliabilityDraftDirty &&
     reliabilityStatus === "bound" &&
     parametersReady &&
     validationState === "valid" &&
@@ -847,12 +890,14 @@ export default function SimulationPanel({
     : validationState !== "valid"
       ? "流程结构校验未通过，请先修正底部校验问题。"
         : !parametersReady
-          ? "仿真参数未就绪，请根据下方提示补齐阶段故障率、检测率或持续时间。"
+          ? "仿真参数未就绪，请根据下方提示补齐阶段故障率、检测率、维修/阶段活动持续时间或阶段总时长。"
           : !processId
             ? "请先保存 Process IR 并配置 Reliability IR。"
             : dirty
-              ? "流程有未保存修改。请先保存流程，再运行仿真评估。"
-              : reliabilityStatus === "loading"
+              ? "流程有未保存修改。请先保存流程，再运行仿真或优化。"
+              : reliabilityDraftDirty
+                ? "可靠性参数草稿尚未保存。请先点击“保存新版本”，再运行仿真或优化。"
+                : reliabilityStatus === "loading"
                 ? "正在加载当前版本的可靠性配置…"
                 : reliabilityStatus !== "bound"
                   ? "当前 Process IR 版本没有绑定的 Reliability IR，请先保存可靠性配置。"
@@ -941,7 +986,8 @@ export default function SimulationPanel({
             <p className="issues-empty">正在读取可优化参数…</p>
           ) : optimizationCatalog.length === 0 ? (
             <p className="issues-empty">
-              当前流程没有可优化参数，请先配置阶段 λ、检测 Ft 或维修时长。
+              当前流程没有可优化参数，请先配置阶段 λ、Weibull β/η、检测 Ft
+              或维修时长。
             </p>
           ) : (
             <div className="table-scroll">
@@ -980,11 +1026,8 @@ export default function SimulationPanel({
                       <td>
                         {PARAMETER_TYPE_LABELS[parameter.parameter_type] ||
                           parameter.parameter_type}
-                        {parameter.unit
-                          ? `（${
-                              PARAMETER_UNIT_LABELS[parameter.unit] ||
-                              parameter.unit
-                            }）`
+                        {parameterUnitLabel(parameter)
+                          ? `（${parameterUnitLabel(parameter)}）`
                           : ""}
                       </td>
                       <td>
@@ -1089,14 +1132,6 @@ export default function SimulationPanel({
           unit={unit}
         />
       )}
-
-      <ExperimentHistory
-        experiments={experiments}
-        loading={experimentLoading}
-        onRefresh={onListExperiments}
-        onLoad={loadResult}
-        loadingResultId={loadingResultId}
-      />
     </section>
   );
 }

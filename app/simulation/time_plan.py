@@ -23,6 +23,10 @@ from typing import Any
 
 from app.domain.process_ir import ProcessDocument, ProcessEdge, ProcessNode
 from app.domain.reliability_ir import ReliabilityDocument, ReliabilityNodeConfig
+from app.domain.time_semantics import (
+    NodeTimeSemantics,
+    build_node_time_semantics,
+)
 from app.simulation.config import DEFAULT_LIMITS
 from app.simulation.time_cycles import (
     CycleEnumerationLimit,
@@ -198,15 +202,19 @@ def _deduplicate_warnings(items: list[str]) -> list[str]:
 def _task_duration(
     node: ProcessNode,
     test_configs: dict[str, ReliabilityNodeConfig],
+    time_semantics: NodeTimeSemantics,
 ) -> tuple[float, str]:
+    task_kind = time_semantics.kind_for(node.id)
     test_config = test_configs.get(node.id)
-    if test_config is not None:
-        if test_config.test_time is not None:
+    if task_kind == "test" or test_config is not None:
+        if test_config is not None and test_config.test_time is not None:
             return float(test_config.test_time), "test.test_time"
         if node.duration is not None:
             return float(node.duration), "test.duration"
         return 0.0, "test.default_zero"
     if node.duration is None:
+        if task_kind == "ordinary_task":
+            return 0.0, "ordinary_task.default_zero"
         raise TimePlanError(
             "time_plan_missing_duration",
             f"任务节点「{node.name}」缺少持续时间，无法计算仿真总时长。",
@@ -398,6 +406,7 @@ def _estimate_scope(
     end_node_ids: list[str],
     stage_node_ids: set[str],
     test_configs: dict[str, ReliabilityNodeConfig],
+    time_semantics: NodeTimeSemantics,
     scope_path: list[str],
     allow_open_ended: bool,
 ) -> _ScopeEstimate:
@@ -417,7 +426,9 @@ def _estimate_scope(
 
     for node in nodes:
         if node.type == "task":
-            duration, source = _task_duration(node, test_configs)
+            duration, source = _task_duration(
+                node, test_configs, time_semantics
+            )
             weights[node.id] = duration
             contributions_by_node[node.id] = [
                 TimeContribution(
@@ -440,7 +451,10 @@ def _estimate_scope(
                     node_id=node.id,
                     node_name=node.name,
                 )
-            if node.id in stage_node_ids:
+            if (
+                node.id in stage_node_ids
+                or time_semantics.is_stage_subprocess(node.id)
+            ):
                 total_duration = subflow.total_duration
                 if total_duration is not None:
                     weights[node.id] = float(total_duration)
@@ -463,6 +477,7 @@ def _estimate_scope(
                     end_node_ids=subflow.end_node_ids,
                     stage_node_ids=stage_node_ids,
                     test_configs=test_configs,
+                    time_semantics=time_semantics,
                     scope_path=[*scope_path, node.id],
                     allow_open_ended=_is_open_ended_duty_node(node),
                 )
@@ -492,6 +507,7 @@ def _estimate_scope(
                 end_node_ids=subflow.end_node_ids,
                 stage_node_ids=stage_node_ids,
                 test_configs=test_configs,
+                time_semantics=time_semantics,
                 scope_path=[*scope_path, node.id],
                 allow_open_ended=False,
             )
@@ -667,6 +683,7 @@ def build_time_plan(
             elif module_type == "test":
                 test_configs[config.node_id] = config
 
+    time_semantics = build_node_time_semantics(process, reliability)
     scope = _estimate_scope(
         nodes=process.nodes,
         edges=process.edges,
@@ -674,6 +691,7 @@ def build_time_plan(
         end_node_ids=process.end_node_ids,
         stage_node_ids=stage_node_ids,
         test_configs=test_configs,
+        time_semantics=time_semantics,
         scope_path=[],
         allow_open_ended=False,
     )

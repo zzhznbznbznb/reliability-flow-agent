@@ -5,7 +5,9 @@ import test from "node:test";
 import {
   BLOCK_HEADER,
   BLOCK_PADDING,
+  baseNodeSize,
   buildFixedLayout,
+  contentBounds,
   createSubprocessNode,
   normalizeSpec,
   toFlowEdges,
@@ -133,6 +135,35 @@ test("fixed layout arranges every scope top-to-bottom without mutating the IR", 
   const inspect = storage.subflow.nodes.find((node) => node.id === "s_inspect");
   assert.ok(store.position.y >= 0);
   assert.ok(inspect.position.y > store.position.y);
+});
+
+test("content bounds contain every root node and grow with nested expansion", () => {
+  const collapsed = buildFixedLayout(caseSpec, {});
+  const collapsedBounds = contentBounds(collapsed, {});
+  assert.ok(collapsedBounds.width > 0);
+  assert.ok(collapsedBounds.height > 0);
+
+  const expandedBlocks = { n_storage: true, n_duty: true };
+  const expanded = buildFixedLayout(caseSpec, expandedBlocks);
+  const expandedBounds = contentBounds(expanded, expandedBlocks);
+  assert.ok(expandedBounds.width >= collapsedBounds.width);
+  assert.ok(expandedBounds.height >= collapsedBounds.height);
+  for (const node of expanded.nodes) {
+    const size = baseNodeSize(node, true, expandedBlocks);
+    assert.ok(
+      expandedBounds.width >= node.position.x + size.width,
+      `width must cover ${node.id}`,
+    );
+    assert.ok(
+      expandedBounds.height >= node.position.y + size.height,
+      `height must cover ${node.id}`,
+    );
+  }
+});
+
+test("content bounds are safe for an empty or missing process", () => {
+  assert.deepEqual(contentBounds(null), { width: 0, height: 0 });
+  assert.deepEqual(contentBounds({ nodes: [] }, {}), { width: 0, height: 0 });
 });
 
 const parentRepairSpec = normalizeSpec(

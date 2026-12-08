@@ -12,6 +12,10 @@ from app.domain.reliability_ir import (
     ReliabilityDocument,
     lambda_unit_for_simulation_unit,
 )
+from app.domain.time_semantics import (
+    build_node_time_semantics,
+    is_repair_node,
+)
 from app.simulation.models import SimulationIssue
 
 EQUIPMENT_STAGE_TERMS = ("贮存", "值班")
@@ -26,17 +30,6 @@ def _iter_nodes(nodes: list[ProcessNode]):
 
 def _module_type(config) -> str:
     return getattr(config, "module_type", "activity")
-
-
-def _is_test_name(name: str) -> bool:
-    text = (name or "").strip()
-    if "场" in text:
-        return False
-    return "检测" in text or text.endswith("测试")
-
-
-def _is_repair_node(node: ProcessNode) -> bool:
-    return "repair" in node.id.lower() or "维修" in node.name
 
 
 def _is_transport_node(node: ProcessNode | None) -> bool:
@@ -101,17 +94,41 @@ def check_simulation_readiness(
     text = " ".join(
         [process.name, process.description, *(node.name for node in nodes)]
     )
-    if not any(term in text for term in EQUIPMENT_STAGE_TERMS):
-        return []
-
-    issues: list[SimulationIssue] = []
     configs = {config.node_id: config for config in reliability.nodes}
+    semantics = build_node_time_semantics(process, reliability)
+    issues: list[SimulationIssue] = []
+
+    for node in nodes:
+        if node.type != "task":
+            continue
+        if not semantics.requires_duration(node.id):
+            continue
+        if node.duration is not None:
+            continue
+        kind = semantics.kind_for(node.id)
+        label = "维修节点" if kind == "repair" else "阶段内部活动"
+        issues.append(
+            SimulationIssue(
+                code="missing_duration",
+                message=f"{label}「{node.name}」缺少持续时间",
+                node_id=node.id,
+                field="duration",
+            )
+        )
+
+    has_stage_module = any(
+        _module_type(config) == "stage" for config in reliability.nodes
+    )
+    if (
+        not any(term in text for term in EQUIPMENT_STAGE_TERMS)
+        and not has_stage_module
+    ):
+        return issues
+
     expected_unit = lambda_unit_for_simulation_unit(simulation_unit)
 
     for node in nodes:
-        if node.type == "subprocess" and any(
-            term in node.name for term in EQUIPMENT_STAGE_TERMS
-        ):
+        if node.type == "subprocess" and semantics.is_stage_subprocess(node.id):
             config = configs.get(node.id)
             if config is None or _module_type(config) != "stage":
                 issues.append(
@@ -125,35 +142,56 @@ def check_simulation_readiness(
                     )
                 )
                 continue
-            if config.lambda_per_day is None:
-                issues.append(
-                    SimulationIssue(
-                        code="missing_stage_lambda",
-                        message=f"阶段流程块「{node.name}」缺少故障率 λ",
-                        node_id=node.id,
-                        field="lambda",
+            distribution = getattr(config, "distribution", "exponential")
+            if distribution == "weibull":
+                if config.beta is None or config.beta <= 0:
+                    issues.append(
+                        SimulationIssue(
+                            code="missing_stage_weibull_beta",
+                            message=f"阶段流程块「{node.name}」缺少有效的 Weibull β",
+                            node_id=node.id,
+                            field="beta",
+                        )
                     )
-                )
-            if config.lambda_unit != expected_unit:
-                issues.append(
-                    SimulationIssue(
-                        code="reliability_lambda_unit_mismatch",
-                        message=(
-                            f"阶段流程块「{node.name}」的 λ 单位 "
-                            f"{config.lambda_unit} 与仿真单位 "
-                            f"{simulation_unit} 不一致"
-                        ),
-                        node_id=node.id,
-                        field="lambda_unit",
+                if config.eta is None or config.eta <= 0:
+                    issues.append(
+                        SimulationIssue(
+                            code="missing_stage_weibull_eta",
+                            message=f"阶段流程块「{node.name}」缺少有效的 Weibull η",
+                            node_id=node.id,
+                            field="eta",
+                        )
                     )
-                )
+            else:
+                if config.lambda_per_day is None:
+                    issues.append(
+                        SimulationIssue(
+                            code="missing_stage_lambda",
+                            message=f"阶段流程块「{node.name}」缺少故障率 λ",
+                            node_id=node.id,
+                            field="lambda",
+                        )
+                    )
+                if config.lambda_unit != expected_unit:
+                    issues.append(
+                        SimulationIssue(
+                            code="reliability_lambda_unit_mismatch",
+                            message=(
+                                f"阶段流程块「{node.name}」的 λ 单位 "
+                                f"{config.lambda_unit} 与仿真单位 "
+                                f"{simulation_unit} 不一致"
+                            ),
+                            node_id=node.id,
+                            field="lambda_unit",
+                        )
+                    )
 
     for node in nodes:
         if node.type != "task":
             continue
-        is_test = _is_test_name(node.name)
+        kind = semantics.kind_for(node.id)
         config = configs.get(node.id)
-        if is_test:
+        if kind == "test":
             if config is None or _module_type(config) != "test":
                 issues.append(
                     SimulationIssue(
@@ -175,33 +213,24 @@ def check_simulation_readiness(
                         field="detection_rate",
                     )
                 )
-        else:
-            if (
-                config is not None
-                and _module_type(config) == "activity"
-                and getattr(config, "participates", False)
-            ):
-                issues.append(
-                    SimulationIssue(
-                        code="activity_lambda_not_allowed",
-                        message=(
-                            f"普通活动「{node.name}」不应配置故障率 λ；"
-                            "故障率只能配置在贮存/值班阶段 subprocess 上"
-                        ),
-                        node_id=node.id,
-                        field="participates",
-                    )
-                )
-            if node.duration is None:
-                issues.append(
-                    SimulationIssue(
-                        code="missing_duration",
-                        message=f"普通活动「{node.name}」缺少持续时间",
-                        node_id=node.id,
-                        field="duration",
-                    )
-                )
+            continue
 
+        if (
+            config is not None
+            and _module_type(config) == "activity"
+            and getattr(config, "participates", False)
+        ):
+            issues.append(
+                SimulationIssue(
+                    code="activity_lambda_not_allowed",
+                    message=(
+                        f"普通活动「{node.name}」不应配置故障率 λ；"
+                        "故障率只能配置在贮存/值班阶段 subprocess 上"
+                    ),
+                    node_id=node.id,
+                    field="participates",
+                )
+            )
     all_edges = list(_iter_edges(process.nodes, process.edges))
     outgoing: dict[str, list] = {}
     for edge in all_edges:
@@ -210,10 +239,10 @@ def check_simulation_readiness(
     for block in nodes:
         if block.type != "subprocess":
             continue
+        if not semantics.is_stage_subprocess(block.id):
+            continue
         is_storage = "贮存" in block.name
         is_duty = "值班" in block.name or "duty" in block.id.lower()
-        if not is_storage and not is_duty:
-            continue
         scope_nodes = _iter_scope_nodes(block)
         tests = [
             node
@@ -221,7 +250,7 @@ def check_simulation_readiness(
             if node.id in configs
             and _module_type(configs[node.id]) == "test"
         ]
-        repairs = [node for node in scope_nodes if _is_repair_node(node)]
+        repairs = [node for node in scope_nodes if is_repair_node(node)]
         if len(tests) != 1 or len(repairs) != 1:
             issues.append(
                 SimulationIssue(
@@ -292,13 +321,38 @@ def check_simulation_readiness(
         subflow_edges = list(
             _iter_edges(block.subflow.nodes, block.subflow.edges)
         )
-        if not _has_path(repair.id, test.id, subflow_edges):
+        stage_task_id = getattr(
+            next(
+                (
+                    item
+                    for item in reliability.nodes
+                    if item.node_id == block.id
+                ),
+                None,
+            ),
+            "stage_task_id",
+            None,
+        ) or next(
+            (
+                item.id
+                for item in block.subflow.nodes
+                if item.type == "task"
+            ),
+            None,
+        )
+        returns_to_test = _has_path(repair.id, test.id, subflow_edges)
+        returns_to_stage = bool(
+            stage_task_id
+            and _has_path(repair.id, stage_task_id, subflow_edges)
+        )
+        if not returns_to_test and not returns_to_stage:
             issues.append(
                 SimulationIssue(
-                    code="stage_repair_does_not_return_to_test",
+                    code="stage_repair_return_missing",
                     message=(
                         f"阶段「{block.name}」的维修节点「{repair.name}」"
-                        "没有回到测试节点的路径；维修后必须重新检测"
+                        "既没有回到测试节点，也没有回到阶段活动节点；"
+                        "请按用户确认的维修后处理方式连接 Process IR"
                     ),
                     node_id=repair.id,
                     field="edges",
@@ -334,6 +388,18 @@ def check_simulation_readiness(
     for block in nodes:
         if block.type != "subprocess" or block.subflow is None:
             continue
+        is_stage = semantics.is_stage_subprocess(block.id)
+        if is_stage and block.subflow.total_duration is None:
+            issues.append(
+                SimulationIssue(
+                    code="missing_stage_total_duration",
+                    message=(
+                        f"阶段「{block.name}」缺少总时长 total_duration"
+                    ),
+                    node_id=block.id,
+                    field="subflow.total_duration",
+                )
+            )
         if block.subflow.total_duration is None:
             continue
         config = configs.get(block.id)

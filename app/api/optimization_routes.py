@@ -82,6 +82,7 @@ def _manifest_payload(manifest: OptimizationJobManifest) -> dict[str, Any]:
         "stop_reason": manifest.stop_reason,
         "error": manifest.error,
         "targets": manifest.targets.model_dump(mode="json"),
+        "runtime_semantic_version": manifest.runtime_semantic_version,
         "selected_parameters": [
             item.model_dump(mode="json")
             for item in manifest.selected_parameters
