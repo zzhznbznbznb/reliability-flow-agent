@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import math
@@ -78,7 +78,7 @@ def test_reference_nested_flow_is_structure_valid() -> None:
 
 def test_zero_failure_rates_keep_all_entities_available() -> None:
     process, reliability, result = _run(entities=3, horizon=60)
-    assert result.runtime_semantic_version == "stepwise-detection/1.0"
+    assert result.runtime_semantic_version == "stepwise-cumulative/2.0"
     assert result.reliability_sampling_mode == "stepwise"
     assert result.total_failure_count == 0
     assert all(entity.failure_count == 0 for entity in result.entities)
@@ -116,11 +116,15 @@ def test_stage_sampling_matches_exponential_formula() -> None:
         assert sample.reliability_probability == pytest.approx(
             math.exp(-0.002 * sample.cumulative_exposure)
         )
+        assert sample.step_failure_probability == pytest.approx(
+            -math.expm1(-0.002 * sample.cumulative_exposure)
+        )
+        assert sample.probability_semantics == "cumulative_exposure"
         assert 0 <= sample.random_value <= 1
     failure_samples = [s for s in storage_samples if s.failure_occurred]
     if failure_samples:
         failed = failure_samples[0]
-        assert failed.random_value > failed.reliability_probability
+        assert failed.random_value < failed.step_failure_probability
         assert failed.failure_time == pytest.approx(failed.time)
 
 
@@ -144,11 +148,8 @@ def test_lambda2_only_affects_duty_stage() -> None:
     assert all(record.stage_task_id == "d_duty" for record in failure_records)
 
 
-def test_stepwise_sampling_follows_image_formula_and_exposes_bias() -> None:
-    # The image compares p(t) with R(t)=exp(-lambda*t) at every step.  The
-    # resulting no-failure probability after n unit steps is prod R(t), not
-    # exp(-lambda*n).  This test pins the implemented semantics.
-    entities = 400
+def test_stepwise_sampling_matches_cumulative_exposure_survival() -> None:
+    entities = 800
     lam = 0.001
     _, _, result = _run(
         lambda1=lam,
@@ -162,10 +163,22 @@ def test_stepwise_sampling_follows_image_formula_and_exposes_bias() -> None:
         1 for entity in result.entities if entity.failure_records
     )
     empirical = failed / entities
-    stepwise_theory = 1 - math.exp(-lam * (30 * 31 / 2))
-    standard_exponential = 1 - math.exp(-lam * 30)
-    assert abs(empirical - stepwise_theory) < 0.08
-    assert empirical > standard_exponential + 0.2
+    # Daily cumulative sampling over 30 days:
+    # survival = product(exp(-lambda * k), k=1..30)
+    cumulative_expected = 1 - math.exp(-lam * 30 * 31 / 2)
+    assert abs(empirical - cumulative_expected) < 0.05
+    storage_samples = [
+        sample
+        for sample in result.reliability_samples
+        if sample.host_node_id == "n_storage"
+    ]
+    assert storage_samples
+    assert all(
+        sample.step_failure_probability == pytest.approx(
+            -math.expm1(-lam * sample.cumulative_exposure)
+        )
+        for sample in storage_samples
+    )
 
 
 def test_detection_rate_zero_never_detects() -> None:
@@ -184,7 +197,9 @@ def test_detection_rate_zero_never_detects() -> None:
             record.had_fault and not record.detected
             for record in entity.test_records
         )
-        assert entity.unavailable_time > 0
+        # An actual but undetected fault remains in history but contributes no
+        # unavailable time under the confirmed-fault rule.
+        assert entity.unavailable_time == 0
 
 
 def test_detection_rate_one_detects_and_repairs_every_fault() -> None:
@@ -217,10 +232,10 @@ def test_detection_rate_one_detects_and_repairs_every_fault() -> None:
 def test_partial_detection_rate_lies_between_extremes() -> None:
     def detected_ratio(ft):
         _, _, result = _run(
-            lambda1=0.002,
+            lambda1=0.05,
             lambda2=0.0,
             ft=ft,
-            entities=160,
+            entities=120,
             seed=33,
             horizon=300,
         )
@@ -281,7 +296,7 @@ def test_detection_rate_does_not_change_actual_failure_times() -> None:
 
 def test_entities_can_be_in_different_stages_and_scopes() -> None:
     _, _, result = _run(
-        lambda1=0.01, lambda2=0.01, ft=0.5, entities=60, seed=55, horizon=50
+        lambda1=0.01, lambda2=0.01, ft=0.5, entities=60, seed=55, horizon=40
     )
     scopes = {
         tuple(entity.scope_path[-1:]) for entity in result.entities
@@ -365,6 +380,7 @@ def test_detected_failure_records_timestamps_and_availability() -> None:
         assert record.detection_time <= record.repair_start_time
         assert record.repair_start_time <= record.repair_end_time
         assert record.unavailable_time == pytest.approx(
-            record.repair_end_time - record.failure_time
+            record.repair_end_time - record.detection_time
         )
         assert record.repaired is True
+

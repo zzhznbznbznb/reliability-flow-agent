@@ -1,21 +1,21 @@
 import dagre from "@dagrejs/dagre";
 
-export const BLOCK_HEADER = 58;
+export const BLOCK_HEADER = 34;
 export const BLOCK_PADDING = 18;
-export const COLLAPSED_WIDTH = 330;
-export const COLLAPSED_HEIGHT = 158;
+export const COLLAPSED_WIDTH = 286;
+export const COLLAPSED_HEIGHT = 132;
 
 const BASE_SIZE = {
-  start: { width: 176, height: 68 },
-  end: { width: 176, height: 68 },
-  decision: { width: 224, height: 126 },
-  task: { width: 214, height: 94 },
+  start: { width: 152, height: 50 },
+  end: { width: 152, height: 50 },
+  decision: { width: 176, height: 54 },
+  task: { width: 188, height: 62 },
 };
 
 export const EDGE_COLORS = {
-  normal: "#64748b",
-  conditional: "#7c3aed",
-  default: "#0f766e",
+  normal: "#94a3b8",
+  conditional: "#d97706",
+  default: "#64748b",
   failure: "#dc2626",
 };
 
@@ -52,6 +52,7 @@ function normalizeSubflow(subflow) {
     guards: {
       max_node_visits: subflow.guards?.max_node_visits ?? 10000,
     },
+    total_duration: subflow.total_duration ?? null,
   };
 }
 
@@ -212,12 +213,17 @@ export function scopeHasCycle(scope) {
   return (scope.nodes || []).some((node) => visit(node.id));
 }
 
-export function baseNodeSize(node) {
-  if (node.type === "subprocess") return blockFullSize(node);
+export function baseNodeSize(node, expanded = true, expandedBlocks = null) {
+  if (node.type === "subprocess") {
+    if (!expanded) {
+      return { width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT };
+    }
+    return blockFullSize(node, expandedBlocks);
+  }
   return BASE_SIZE[node.type] || BASE_SIZE.task;
 }
 
-export function subflowBounds(subflow) {
+export function subflowBounds(subflow, expandedBlocks = null) {
   const children = subflow?.nodes || [];
   if (children.length === 0) {
     return { minX: 0, minY: 0, maxX: 0, maxY: 0, empty: true };
@@ -227,7 +233,8 @@ export function subflowBounds(subflow) {
   let maxX = -Infinity;
   let maxY = -Infinity;
   for (const node of children) {
-    const size = baseNodeSize(node);
+    const expanded = expandedBlocks ? Boolean(expandedBlocks[node.id]) : true;
+    const size = baseNodeSize(node, expanded, expandedBlocks);
     const x = node.position?.x ?? 0;
     const y = node.position?.y ?? 0;
     minX = Math.min(minX, x);
@@ -238,8 +245,8 @@ export function subflowBounds(subflow) {
   return { minX, minY, maxX, maxY, empty: false };
 }
 
-export function blockFullSize(node) {
-  const bounds = subflowBounds(node.subflow);
+export function blockFullSize(node, expandedBlocks = null) {
+  const bounds = subflowBounds(node.subflow, expandedBlocks);
   if (bounds.empty) {
     return { width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT };
   }
@@ -255,29 +262,62 @@ export function blockFullSize(node) {
   };
 }
 
-export function blockSize(node, expanded) {
-  return expanded ? blockFullSize(node) : {
-    width: COLLAPSED_WIDTH,
-    height: COLLAPSED_HEIGHT,
+export function blockSize(node, expanded, expandedBlocks = null) {
+  return expanded
+    ? blockFullSize(node, expandedBlocks)
+    : {
+        width: COLLAPSED_WIDTH,
+        height: COLLAPSED_HEIGHT,
+      };
+}
+
+/**
+ * Compute the drawing area required by the whole laid-out process.
+ *
+ * Only root-level nodes are measured: an expanded subprocess already reports
+ * the full size of its children, so nested nodes are inside those bounds. The
+ * result is used to extend the canvas content so a fixed viewport can expose
+ * every node through native scrolling instead of zooming the graph down.
+ */
+export function contentBounds(spec, expandedBlocks = null, padding = 64) {
+  if (!spec) return { width: 0, height: 0 };
+  const useExpanded = expandedBlocks || null;
+  let maxX = 0;
+  let maxY = 0;
+  let hasNode = false;
+  for (const node of spec.nodes || []) {
+    hasNode = true;
+    const expanded = useExpanded ? Boolean(useExpanded[node.id]) : true;
+    const size = baseNodeSize(node, expanded, useExpanded);
+    const x = node.position?.x ?? 0;
+    const y = node.position?.y ?? 0;
+    maxX = Math.max(maxX, x + size.width);
+    maxY = Math.max(maxY, y + size.height);
+  }
+  if (!hasNode) return { width: 0, height: 0 };
+  return {
+    width: Math.ceil(maxX) + padding * 2,
+    height: Math.ceil(maxY) + padding * 2,
   };
 }
 
-function layoutScope(scope, isRoot = false) {
+function arrangeScope(scope, isRoot = false, expandedBlocks = null) {
   for (const node of scope.nodes || []) {
-    if (node.subflow) layoutScope(node.subflow, false);
+    if (node.subflow) arrangeScope(node.subflow, false, expandedBlocks);
   }
   const graph = new dagre.graphlib.Graph();
   graph.setGraph({
-    rankdir: "LR",
-    nodesep: isRoot ? 86 : 56,
-    ranksep: isRoot ? 150 : 104,
-    edgesep: isRoot ? 34 : 24,
-    marginx: isRoot ? 60 : 0,
-    marginy: isRoot ? 60 : 0,
+    rankdir: "TB",
+    nodesep: isRoot ? 54 : 56,
+    ranksep: isRoot ? 66 : 36,
+    edgesep: isRoot ? 24 : 14,
+    marginx: isRoot ? 48 : 0,
+    marginy: isRoot ? 36 : 0,
   });
   graph.setDefaultEdgeLabel(() => ({}));
   for (const node of scope.nodes || []) {
-    const size = baseNodeSize(node);
+    const expanded = expandedBlocks ? Boolean(expandedBlocks[node.id]) : true;
+    const size = baseNodeSize(node, expanded, expandedBlocks);
     graph.setNode(node.id, { width: size.width, height: size.height });
   }
   const ids = new Set((scope.nodes || []).map((node) => node.id));
@@ -289,14 +329,15 @@ function layoutScope(scope, isRoot = false) {
   dagre.layout(graph);
   for (const node of scope.nodes || []) {
     const laidOut = graph.node(node.id);
-    const size = baseNodeSize(node);
+    const expanded = expandedBlocks ? Boolean(expandedBlocks[node.id]) : true;
+    const size = baseNodeSize(node, expanded, expandedBlocks);
     node.position = {
       x: Math.round((laidOut?.x || 0) - size.width / 2),
       y: Math.round((laidOut?.y || 0) - size.height / 2),
     };
   }
   if (!isRoot) {
-    const bounds = subflowBounds(scope);
+    const bounds = subflowBounds(scope, expandedBlocks);
     if (!bounds.empty && (bounds.minX !== 0 || bounds.minY !== 0)) {
       for (const node of scope.nodes || []) {
         node.position = {
@@ -308,22 +349,10 @@ function layoutScope(scope, isRoot = false) {
   }
 }
 
-export function autoLayoutSpec(spec) {
+export function buildFixedLayout(spec, expandedBlocks = null) {
   const next = clone(spec);
-  layoutScope(next, true);
+  arrangeScope(next, true, expandedBlocks);
   return syncSpecialRefs(next);
-}
-
-export function scopeNeedsPositions(scope) {
-  let missing = (scope.nodes || []).some((node) => !node.position);
-  for (const node of scope.nodes || []) {
-    if (node.subflow && scopeNeedsPositions(node.subflow)) missing = true;
-  }
-  return missing;
-}
-
-export function ensurePositions(spec) {
-  return scopeNeedsPositions(spec) ? autoLayoutSpec(spec) : spec;
 }
 
 export function updateNode(spec, nodeId, updatedNode) {
@@ -338,17 +367,6 @@ export function updateNode(spec, nodeId, updatedNode) {
     subflow: updatedNode.subflow ?? previous.subflow,
   };
   return syncSpecialRefs(next);
-}
-
-export function updateNodePosition(spec, nodeId, position) {
-  const next = clone(spec);
-  const found = findNode(next, nodeId);
-  if (!found) return spec;
-  found.node.position = {
-    x: Math.round(position.x),
-    y: Math.round(position.y),
-  };
-  return next;
 }
 
 export function updateEdge(spec, edgeId, updatedEdge) {
@@ -463,20 +481,13 @@ export function createSubprocessNode(spec, path, position, name = "嵌套流程�
         },
       ],
       guards: { max_node_visits: 10000 },
+      total_duration: null,
     },
   };
 }
 
 export function toggleBlock(expanded, blockId) {
   return { ...expanded, [blockId]: !expanded[blockId] };
-}
-
-export function flowPositionToSpec(position, parentId) {
-  if (!parentId) return { x: position.x, y: position.y };
-  return {
-    x: position.x - BLOCK_PADDING,
-    y: position.y - BLOCK_HEADER - BLOCK_PADDING,
-  };
 }
 
 function displayPosition(node, parentId) {
@@ -525,7 +536,7 @@ export function toFlowNodes(
     for (const node of scope.nodes || []) {
       if (node.type === "subprocess") {
         const expanded = Boolean(expandedBlocks[node.id]);
-        const size = blockSize(node, expanded);
+        const size = blockSize(node, expanded, expandedBlocks);
         const preview = previewForNode(node);
         const config = reliabilityByNode[node.id];
         const isStage = config?.module_type === "stage";
@@ -540,6 +551,7 @@ export function toFlowNodes(
             expanded,
             preview,
             lambdaLabel: isStage ? lambdaLabel(config, unit) : null,
+            lambdaValue: isStage ? config?.lambda ?? null : null,
             hasLambda: Boolean(isStage),
             onToggle: onToggle ? () => onToggle(node.id) : undefined,
             onEditParameters: onEditParameters
@@ -547,9 +559,9 @@ export function toFlowNodes(
               : undefined,
           },
           selected: node.id === selectedNodeId,
-          draggable: true,
+          draggable: false,
           deletable: true,
-          connectable: true,
+          connectable: false,
           zIndex: 0,
           style: { width: size.width, height: size.height },
           ...(parentId ? { parentId, extent: "parent", expandParent: true } : {}),
@@ -561,6 +573,10 @@ export function toFlowNodes(
         const size = baseNodeSize(node);
         const config = reliabilityByNode[node.id];
         const isTestModule = config?.module_type === "test";
+        const hasLambda =
+          !isTestModule &&
+          config?.lambda !== null &&
+          config?.lambda !== undefined;
         result.push({
           id: node.id,
           type: node.type,
@@ -572,15 +588,18 @@ export function toFlowNodes(
             inner: path.length > 0,
             isTestModule,
             detectionRate: isTestModule ? config?.detection_rate : null,
+            hasLambda,
+            lambdaLabel: hasLambda ? lambdaLabel(config, unit) : null,
+            lambdaValue: hasLambda ? config.lambda : null,
             unit,
             onEditParameters: onEditParameters
               ? () => onEditParameters(node.id)
               : undefined,
           },
           selected: node.id === selectedNodeId,
-          draggable: true,
+          draggable: false,
           deletable: true,
-          connectable: true,
+          connectable: false,
           zIndex: 1,
           style: { width: size.width },
           ...(parentId ? { parentId, extent: "parent", expandParent: true } : {}),
@@ -609,7 +628,7 @@ export function toFlowEdges(
         isSelf ||
         (source?.position &&
           target?.position &&
-          target.position.x < source.position.x);
+          target.position.y < source.position.y);
       const color = EDGE_COLORS[edge.kind] || EDGE_COLORS.normal;
       const inner = path.length > 0;
       result.push({
@@ -620,8 +639,10 @@ export function toFlowEdges(
         targetHandle: "in",
         type: "business",
         label: edgeLabel(edge),
-        selected: edge.id === selectedEdgeId,
-        deletable: true,
+        selected: false,
+        selectable: false,
+        focusable: false,
+        deletable: false,
         data: {
           kind: edge.kind,
           color,
@@ -639,8 +660,7 @@ export function toFlowEdges(
         },
         style: {
           stroke: color,
-          strokeWidth: inner ? 1.3 : 1.8,
-          ...(inner ? { strokeDasharray: "4 3" } : {}),
+          strokeWidth: inner ? 1.5 : 1.7,
         },
       });
     }
@@ -654,16 +674,4 @@ export function toFlowEdges(
   return result;
 }
 
-export function collectBlockNodeIds(spec, blockId) {
-  const found = findNode(spec, blockId);
-  if (!found) return [];
-  const ids = [blockId];
-  const walk = (node) => {
-    for (const child of node.subflow?.nodes || []) {
-      ids.push(child.id);
-      if (child.subflow) walk(child);
-    }
-  };
-  walk(found.node);
-  return ids;
-}
+

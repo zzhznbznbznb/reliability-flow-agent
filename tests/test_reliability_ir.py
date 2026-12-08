@@ -32,6 +32,9 @@ def test_reliability_node_schema_defaults_to_exponential_per_day() -> None:
         "distribution": "exponential",
         "lambda": 0.02,
         "lambda_unit": "per_day",
+        "beta": None,
+        "eta": None,
+        "eta_unit": None,
         "detection_rate": None,
         "test_time": None,
         "stage_task_id": None,
@@ -80,9 +83,27 @@ def test_boolean_lambda_is_invalid() -> None:
         _config(**{"lambda": True})
 
 
-def test_only_exponential_distribution_is_supported() -> None:
+def test_weibull_stage_configuration_is_supported() -> None:
+    config = ReliabilityNodeConfig.model_validate(
+        {
+            "node_id": "stage",
+            "module_type": "stage",
+            "participates": True,
+            "distribution": "weibull",
+            "beta": 2.0,
+            "eta": 100.0,
+            "eta_unit": "per_day",
+            "stage_task_id": "stage_task",
+        }
+    )
+    assert config.beta == 2.0
+    assert config.eta == 100.0
+    assert config.lambda_per_day is None
+
+
+def test_unknown_distribution_is_rejected() -> None:
     with pytest.raises(ValidationError):
-        _config(distribution="weibull")
+        _config(distribution="unknown")
 
 
 def test_supported_lambda_units_are_validated() -> None:

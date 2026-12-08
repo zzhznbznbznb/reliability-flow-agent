@@ -1,22 +1,17 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
-  Controls,
-  MarkerType,
   MiniMap,
   ReactFlow,
   useEdgesState,
   useNodesState,
-  useReactFlow,
 } from "@xyflow/react";
-import dagre from "@dagrejs/dagre";
 
 import { api, issuesFromError } from "./api";
-import { nodeTypes, nodeSize } from "./flow/nodes";
+import { nodeTypes } from "./flow/nodes";
 import { edgeTypes } from "./flow/edges";
 import * as nested from "./flow/nested";
 import AgentPanel from "./components/AgentPanel";
-import Toolbar from "./components/Toolbar";
 import Inspector from "./components/Inspector";
 import SimulationPanel from "./components/SimulationPanel";
 import ProjectPanel from "./components/ProjectPanel";
@@ -32,7 +27,17 @@ import {
   buildTargetsFromProject,
   validateProject,
 } from "./project.js";
-import { formatSimulationError } from "./simulation.js";
+import {
+  FLOW_MODE_EDIT,
+  FLOW_MODE_NEW,
+  createBlankProcessDraft,
+} from "./processDraft.js";
+import {
+  DEFAULT_RELIABILITY_STEP,
+  DEFAULT_RELIABILITY_STEP_UNIT,
+  formatSimulationError,
+  parseOptionalTarget,
+} from "./simulation.js";
 
 const EDGE_COLORS = {
   normal: "#64748b",
@@ -57,6 +62,9 @@ const DEFAULT_SIMULATION_FORM = {
   random_seed: "2026",
   failure_policy: "require_failure_exit",
   failure_sampling: "time_to_failure",
+  reliability_step: DEFAULT_RELIABILITY_STEP,
+  reliability_step_unit: DEFAULT_RELIABILITY_STEP_UNIT,
+  max_iterations: "20",
 };
 
 const AGENT_EVENT_TYPES = [
@@ -144,14 +152,6 @@ function syncSpecialRefs(spec) {
   return nested.syncSpecialRefs(spec);
 }
 
-function autoLayoutSpec(spec) {
-  return nested.autoLayoutSpec(spec);
-}
-
-function ensurePositions(spec) {
-  return nested.ensurePositions(spec);
-}
-
 function toFlowNodes(
   spec,
   selectedNodeId,
@@ -195,49 +195,15 @@ function nextEdgeId(spec, source, target) {
   return `${base}_${index}`;
 }
 
-function createDraft(name = "未命名流程") {
-  const draft = {
-    schema_version: "process-ir/1.0",
-    name,
-    description: "",
-    status_catalog: [],
-    start_node_id: "start",
-    end_node_ids: ["end"],
-    nodes: [
-      { id: "start", type: "start", name: "开始", description: "" },
-      {
-        id: "task_1",
-        type: "task",
-        name: "业务流程节点",
-        description: "",
-        duration: null,
-        on_enter: [],
-        on_complete: [],
-        outcomes: [],
-      },
-      { id: "end", type: "end", name: "结束", description: "" },
-    ],
-    edges: [
-      {
-        id: "e_start_task_1",
-        from: "start",
-        to: "task_1",
-        kind: "normal",
-        label: "",
-        priority: 0,
-      },
-      {
-        id: "e_task_1_end",
-        from: "task_1",
-        to: "end",
-        kind: "normal",
-        label: "",
-        priority: 0,
-      },
-    ],
-    guards: { max_node_visits: 10000 },
-  };
-  return autoLayoutSpec(draft);
+function expandedMapFor(spec) {
+  const next = {};
+  if (!spec) return next;
+  nested.walkScopes(spec, (scope) => {
+    for (const node of scope.nodes || []) {
+      if (node.type === "subprocess") next[node.id] = true;
+    }
+  });
+  return next;
 }
 
 function findNodeByName(spec, query) {
@@ -332,8 +298,11 @@ function IssuesBar({ issues, validationState }) {
   );
 }
 
+function cloneReliabilityNodes(nodes) {
+  return JSON.parse(JSON.stringify(nodes || []));
+}
+
 export default function App() {
-  const { fitView } = useReactFlow();
   const [spec, setSpec] = useState(null);
   const [processId, setProcessId] = useState(null);
   const [latestVersion, setLatestVersion] = useState(0);
@@ -350,6 +319,7 @@ export default function App() {
   const [inspectorTab, setInspectorTab] = useState("business");
   const [project, setProject] = useState(emptyProject);
   const [expandedBlocks, setExpandedBlocks] = useState({});
+  const [flowMode, setFlowMode] = useState(FLOW_MODE_EDIT);
   const [messages, setMessages] = useState(INITIAL_MESSAGES);
   const [agentSessionId, setAgentSessionId] = useState(null);
   const [agentStatus, setAgentStatus] = useState("disconnected");
@@ -357,12 +327,13 @@ export default function App() {
   const [currentTool, setCurrentTool] = useState(null);
   const [meta, setMeta] = useState(null);
   const [reliability, setReliability] = useState(null);
+  const [reliabilityDraft, setReliabilityDraft] = useState([]);
+  const [reliabilityDraftDirty, setReliabilityDraftDirty] = useState(false);
   const [reliabilityStatus, setReliabilityStatus] = useState("idle");
   const [reliabilityStale, setReliabilityStale] = useState([]);
   const [reliabilityProcess, setReliabilityProcess] = useState(null);
   const [reliabilityBusy, setReliabilityBusy] = useState(false);
   const [simulationOpen, setSimulationOpen] = useState(false);
-  const [projectCollapsed, setProjectCollapsed] = useState(false);
   const [simulationForm, setSimulationForm] = useState(
     DEFAULT_SIMULATION_FORM,
   );
@@ -370,6 +341,14 @@ export default function App() {
   const [simulationPhase, setSimulationPhase] = useState("idle");
   const [simulationResult, setSimulationResult] = useState(null);
   const [simulationError, setSimulationError] = useState("");
+  const [optimizationJobState, setOptimizationJobState] = useState(null);
+  const [optimizationIterations, setOptimizationIterations] = useState([]);
+  const [optimizationCatalog, setOptimizationCatalog] = useState([]);
+  const [optimizationSelectedIds, setOptimizationSelectedIds] = useState([]);
+  const [optimizationLoading, setOptimizationLoading] = useState(false);
+  const [optimizationBusy, setOptimizationBusy] = useState(false);
+  const [optimizationApplying, setOptimizationApplying] = useState(false);
+  const [optimizationError, setOptimizationError] = useState("");
   const [experiments, setExperiments] = useState([]);
   const [experimentLoading, setExperimentLoading] = useState(false);
   const [preview, setPreview] = useState(null);
@@ -378,6 +357,7 @@ export default function App() {
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState([]);
   const validateSequence = useRef(0);
   const toastTimer = useRef(null);
+  const suppressReliabilityReloadRef = useRef(null);
   const fileInputRef = useRef(null);
   const chatBusyRef = useRef(false);
   const initializedRef = useRef(false);
@@ -388,35 +368,17 @@ export default function App() {
   const agentStatusRef = useRef("disconnected");
   const agentLastSeqRef = useRef(0);
   const agentReconnectRef = useRef({ attempts: 0, timer: null });
+  const reliabilityLoadSeqRef = useRef(0);
+  const reliabilityDraftRef = useRef([]);
+  const reliabilityFlushRef = useRef(null);
+  const canvasScrollRef = useRef(null);
+  const canvasScrollTopRef = useRef(0);
 
   const showToast = useCallback((message) => {
     setToast(message);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(""), 3600);
   }, []);
-
-  const fitLater = useCallback(() => {
-    window.setTimeout(() => {
-      fitView({ padding: 0.18, minZoom: 0.4, maxZoom: 1.15, duration: 300 });
-    }, 180);
-  }, [fitView]);
-
-  const focusBlock = useCallback(
-    (blockId) => {
-      if (!spec) return;
-      const ids = nested.collectBlockNodeIds(spec, blockId);
-      window.setTimeout(() => {
-        fitView({
-          nodes: ids.map((id) => ({ id })),
-          padding: 0.12,
-          minZoom: 0.55,
-          maxZoom: 1.25,
-          duration: 350,
-        });
-      }, 220);
-    },
-    [fitView, spec],
-  );
 
   const projectValidation = useMemo(
     () => validateProject(project),
@@ -436,7 +398,12 @@ export default function App() {
     try {
       const stored = window.localStorage.getItem(storageKey);
       if (stored) {
-        setProject({ ...emptyProject(), ...JSON.parse(stored) });
+        const parsed = JSON.parse(stored);
+        setProject({
+          ...emptyProject(),
+          ...parsed,
+          simulation_total_time: parsed.simulation_total_time ?? "",
+        });
       } else {
         setProject(emptyProject());
       }
@@ -473,11 +440,11 @@ export default function App() {
 
   const reliabilityByNode = useMemo(() => {
     const map = {};
-    for (const node of reliability?.nodes || []) {
+    for (const node of reliabilityDraft) {
       map[node.node_id] = node;
     }
     return map;
-  }, [reliability]);
+  }, [reliabilityDraft]);
 
   const openNodeParameters = useCallback((nodeId) => {
     setSelectedNodeId(nodeId);
@@ -487,35 +454,21 @@ export default function App() {
 
   const handleToggleBlock = useCallback(
     (blockId) => {
-      const next = nested.toggleBlock(expandedBlocks, blockId);
-      setExpandedBlocks(next);
-      if (next[blockId]) {
-        focusBlock(blockId);
-      } else {
-        fitLater();
-      }
+      setExpandedBlocks((current) => nested.toggleBlock(current, blockId));
     },
-    [expandedBlocks, fitLater, focusBlock],
+    [],
   );
 
   const expandAllBlocks = useCallback(() => {
     setExpandedBlocks((current) => {
       if (!spec) return current;
-      const next = { ...current };
-      nested.walkScopes(spec, (scope) => {
-        for (const node of scope.nodes || []) {
-          if (node.type === "subprocess") next[node.id] = true;
-        }
-      });
-      return next;
+      return { ...current, ...expandedMapFor(spec) };
     });
-    fitLater();
-  }, [fitLater, spec]);
+  }, [spec]);
 
   const collapseAllBlocks = useCallback(() => {
     setExpandedBlocks({});
-    fitLater();
-  }, [fitLater]);
+  }, []);
 
   const refreshProcesses = useCallback(async () => {
     const data = await api.listProcesses();
@@ -523,11 +476,39 @@ export default function App() {
     return data.processes || [];
   }, []);
 
+  useEffect(() => {
+    reliabilityDraftRef.current = reliabilityDraft;
+  }, [reliabilityDraft]);
+
   const resetReliability = useCallback(() => {
+    reliabilityLoadSeqRef.current += 1;
+    reliabilityDraftRef.current = [];
     setReliability(null);
+    setReliabilityDraft([]);
+    setReliabilityDraftDirty(false);
     setReliabilityStatus("idle");
     setReliabilityStale([]);
     setReliabilityProcess(null);
+    setReliabilityBusy(false);
+  }, []);
+
+  const resetAgentConversation = useCallback(() => {
+    if (agentReconnectRef.current.timer) {
+      window.clearTimeout(agentReconnectRef.current.timer);
+      agentReconnectRef.current.timer = null;
+    }
+    agentReconnectRef.current.attempts = 0;
+    if (agentEventSourceRef.current) {
+      agentEventSourceRef.current.close();
+      agentEventSourceRef.current = null;
+    }
+    agentLastSeqRef.current = 0;
+    agentTaskContextRef.current = {};
+    setAgentSessionId(null);
+    setAgentBusy(false);
+    setAgentStatus("disconnected");
+    setCurrentTool(null);
+    setMessages(INITIAL_MESSAGES);
   }, []);
 
   const loadReliability = useCallback(
@@ -536,28 +517,57 @@ export default function App() {
         resetReliability();
         return;
       }
+      const requestSeq = reliabilityLoadSeqRef.current + 1;
+      reliabilityLoadSeqRef.current = requestSeq;
       setReliabilityBusy(true);
       setReliabilityStatus("loading");
       try {
         const data = await api.getReliability(id, version);
+        if (requestSeq !== reliabilityLoadSeqRef.current) return;
+        const boundProcess = data.process || null;
+        const matchesRequested =
+          boundProcess?.process_id === id &&
+          boundProcess?.version === version;
         setReliability(data.reliability || null);
-        setReliabilityStatus(data.status || "missing");
+        const loadedDraft = cloneReliabilityNodes(data.reliability?.nodes);
+        reliabilityDraftRef.current = loadedDraft;
+        setReliabilityDraft(loadedDraft);
+        setReliabilityDraftDirty(false);
+        setReliabilityStatus(
+          matchesRequested ? data.status || "missing" : "stale",
+        );
         setReliabilityStale(data.stale_revisions || []);
-        setReliabilityProcess(data.process || null);
+        setReliabilityProcess(boundProcess);
       } catch (error) {
+        if (requestSeq !== reliabilityLoadSeqRef.current) return;
         setReliability(null);
+        reliabilityDraftRef.current = [];
+        setReliabilityDraft([]);
+        setReliabilityDraftDirty(false);
         setReliabilityStatus("error");
         setReliabilityStale([]);
         setReliabilityProcess(null);
         showToast(error.message || "可靠性配置加载失败");
       } finally {
-        setReliabilityBusy(false);
+        if (requestSeq === reliabilityLoadSeqRef.current) {
+          setReliabilityBusy(false);
+        }
       }
     },
     [resetReliability, showToast],
   );
 
   useEffect(() => {
+    const suppressed = suppressReliabilityReloadRef.current;
+    if (
+      suppressed &&
+      suppressed.processId === processId &&
+      suppressed.version === viewingVersion
+    ) {
+      suppressReliabilityReloadRef.current = null;
+      return;
+    }
+    suppressReliabilityReloadRef.current = null;
     if (processId && viewingVersion) {
       loadReliability(processId, viewingVersion);
     } else {
@@ -611,18 +621,37 @@ export default function App() {
     [],
   );
 
+  const displaySpec = useMemo(
+    () => (spec ? nested.buildFixedLayout(spec, expandedBlocks) : null),
+    [spec, expandedBlocks],
+  );
+
+  const canvasContentBounds = useMemo(
+    () =>
+      displaySpec
+        ? nested.contentBounds(displaySpec, expandedBlocks)
+        : { width: 0, height: 0 },
+    [displaySpec, expandedBlocks],
+  );
+
   useEffect(() => {
-    if (spec) {
+    if (displaySpec) {
       setRfNodes(
-        toFlowNodes(spec, selectedNodeId, expandedBlocks, handleToggleBlock, {
-          onEditParameters: openNodeParameters,
-          reliabilityByNode,
-          unit: project.simulation_unit || "day",
-        }),
+        toFlowNodes(
+          displaySpec,
+          selectedNodeId,
+          expandedBlocks,
+          handleToggleBlock,
+          {
+            onEditParameters: openNodeParameters,
+            reliabilityByNode,
+            unit: project.simulation_unit || "day",
+          },
+        ),
       );
     }
   }, [
-    spec,
+    displaySpec,
     selectedNodeId,
     expandedBlocks,
     handleToggleBlock,
@@ -633,18 +662,25 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (spec) {
-      setRfEdges(toFlowEdges(spec, selectedEdgeId, expandedBlocks));
+    if (displaySpec) {
+      setRfEdges(toFlowEdges(displaySpec, selectedEdgeId, expandedBlocks));
     }
-  }, [spec, selectedEdgeId, expandedBlocks, setRfEdges]);
+  }, [displaySpec, selectedEdgeId, expandedBlocks, setRfEdges]);
+
+  const handleCanvasScroll = useCallback(() => {
+    const element = canvasScrollRef.current;
+    if (element) canvasScrollTopRef.current = element.scrollTop;
+  }, []);
 
   useEffect(() => {
-    if (!spec) return undefined;
-    const timer = window.setTimeout(() => {
-      fitView({ padding: 0.18, minZoom: 0.4, maxZoom: 1.15, duration: 0 });
-    }, 360);
-    return () => window.clearTimeout(timer);
-  }, [spec, fitView]);
+    const element = canvasScrollRef.current;
+    if (!element) return;
+    const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
+    const target = Math.min(canvasScrollTopRef.current, maxTop);
+    if (Math.abs(element.scrollTop - target) > 1) {
+      element.scrollTop = target;
+    }
+  }, [canvasContentBounds.width, canvasContentBounds.height]);
 
   useEffect(() => {
     if (!spec) return undefined;
@@ -674,7 +710,12 @@ export default function App() {
 
   const createNewProcess = useCallback(
     (name = "未命名流程") => {
-      const draft = createDraft(name);
+      resetAgentConversation();
+      const draft = nested.buildFixedLayout(createBlankProcessDraft(name));
+      window.localStorage.removeItem("rfa.project.draft");
+      window.localStorage.setItem("rfa.currentProcessId", "");
+      window.localStorage.setItem("rfa.flowMode", FLOW_MODE_NEW);
+      setProject(emptyProject());
       setSpec(draft);
       setProcessId(null);
       setLatestVersion(0);
@@ -682,23 +723,79 @@ export default function App() {
       setVersions([]);
       setDirty(true);
       setIssues([]);
+      setValidationState("idle");
       setContentHash(null);
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
-      fitLater();
-      setMessages((current) => [
-        ...current,
+      setInspectorTab("business");
+      setExpandedBlocks({});
+      setFlowMode(FLOW_MODE_NEW);
+      resetReliability();
+      setSimulationOpen(false);
+      setSimulationForm({ ...DEFAULT_SIMULATION_FORM });
+      setSimulationRunning(false);
+      setSimulationPhase("idle");
+      setSimulationResult(null);
+      setSimulationError("");
+      setOptimizationJobState(null);
+      setOptimizationIterations([]);
+      setOptimizationCatalog([]);
+      setOptimizationSelectedIds([]);
+      setOptimizationError("");
+      setMessages([
+        ...INITIAL_MESSAGES,
         {
           role: "assistant",
-          text: `已创建草稿「${name}」。保存后才会生成正式流程版本。`,
+          text: `已创建空白流程「${name}」。请在左侧 Agent 输入业务需求，生成后确认应用。`,
         },
       ]);
     },
-    [fitLater],
+    [resetAgentConversation, resetReliability],
   );
+
+  const handleNewProcess = useCallback(() => {
+    if (agentBusy || simulationRunning || optimizationBusy) {
+      showToast("当前有运行中的任务，请先等待完成或取消后再新建流程。");
+      return;
+    }
+    const historical =
+      Boolean(processId) &&
+      Boolean(viewingVersion) &&
+      Boolean(latestVersion) &&
+      viewingVersion !== latestVersion;
+    if (
+      (dirty || reliabilityDraftDirty || historical) &&
+      !window.confirm(
+        "当前流程有未保存修改或正在查看历史版本。新建流程图会丢失这些未保存内容，是否继续？",
+      )
+    ) {
+      return;
+    }
+    createNewProcess();
+  }, [
+    agentBusy,
+    createNewProcess,
+    dirty,
+    latestVersion,
+    optimizationBusy,
+    processId,
+    reliabilityDraftDirty,
+    showToast,
+    simulationRunning,
+    viewingVersion,
+  ]);
 
   const openProcess = useCallback(
     async (id, version = null) => {
+      if (
+        id !== processId &&
+        (dirty || reliabilityDraftDirty) &&
+        !window.confirm(
+          "当前流程有未保存修改。切换流程会丢失这些未保存内容，是否继续？",
+        )
+      ) {
+        return;
+      }
       setBusy(true);
       try {
         const [versionData, documentData] = await Promise.all([
@@ -706,30 +803,35 @@ export default function App() {
           api.getProcess(id, version),
         ]);
         const document = documentData.process;
-        const layoutGenerated = (document.nodes || []).some(
-          (node) => !node.position,
-        );
+        const nextSpec = normalizeSpec(document);
+        resetAgentConversation();
+        window.localStorage.setItem("rfa.currentProcessId", id);
+        window.localStorage.setItem("rfa.flowMode", FLOW_MODE_EDIT);
+        setFlowMode(FLOW_MODE_EDIT);
         setProcessId(id);
         setLatestVersion(versionData.versions?.[0]?.version ?? document.version);
         setViewingVersion(document.version);
         setVersions(versionData.versions || []);
-        setSpec(ensurePositions(normalizeSpec(document)));
-        setDirty(layoutGenerated);
+        setSpec(nextSpec);
+        setExpandedBlocks(expandedMapFor(nextSpec));
+        setDirty(false);
         setContentHash(document.content_hash);
         setIssues([]);
         setSelectedNodeId(null);
         setSelectedEdgeId(null);
-        fitLater();
-        if (layoutGenerated) {
-          showToast("该流程缺少画布坐标，已自动布局；保存后会写入 Process IR。");
-        }
       } catch (error) {
         showToast(error.message || "打开流程失败");
       } finally {
         setBusy(false);
       }
     },
-    [fitLater, showToast],
+    [
+      dirty,
+      processId,
+      reliabilityDraftDirty,
+      resetAgentConversation,
+      showToast,
+    ],
   );
 
   useEffect(() => {
@@ -738,8 +840,19 @@ export default function App() {
     (async () => {
       try {
         const list = await refreshProcesses();
-        if (list.length > 0) {
-          await openProcess(list[0].process_id);
+        const savedMode = window.localStorage.getItem("rfa.flowMode");
+        const savedId = window.localStorage.getItem("rfa.currentProcessId");
+        if (savedMode === FLOW_MODE_NEW) {
+          createNewProcess();
+          return;
+        }
+        const target =
+          (savedId &&
+            list.find((item) => item.process_id === savedId)) ||
+          list[0] ||
+          null;
+        if (target) {
+          await openProcess(target.process_id);
         } else {
           createNewProcess();
         }
@@ -783,12 +896,6 @@ export default function App() {
       return null;
     }
   }, [spec]);
-
-  const autoLayout = useCallback(() => {
-    setSpec((current) => (current ? autoLayoutSpec(current) : current));
-    setDirty(true);
-    window.setTimeout(() => fitView({ padding: 0.22, duration: 300 }), 60);
-  }, [fitView]);
 
   const updateNode = useCallback(
     (updatedNode) => {
@@ -969,127 +1076,282 @@ export default function App() {
     [mutateSpec],
   );
 
-  const saveProcess = useCallback(async () => {
-    if (!spec || busy) return;
-    setBusy(true);
-    try {
-      const validation = await api.validate(spec);
+  const persistProcessSpec = useCallback(
+    async (targetSpec, options = {}) => {
+      const validation = await api.validate(targetSpec);
       setIssues(validation.issues || []);
       setValidationState(validation.valid ? "valid" : "invalid");
       setContentHash(validation.content_hash);
       if (!validation.valid) {
-        showToast("存在校验错误，未保存。请展开底部校验问题查看详情。");
-        return;
+        throw new Error("流程结构校验未通过，未保存。");
       }
-      const result = processId
-        ? await api.updateProcess(processId, latestVersion, spec)
-        : await api.createProcess(spec);
-      const document = result.process;
+
+      const desiredHash = validation.content_hash;
+      const targetProcessId =
+        options.processId !== undefined ? options.processId : processId;
+      const baseVersion =
+        options.baseVersion !== undefined ? options.baseVersion : latestVersion;
+      const forceCreate = Boolean(options.forceCreate);
+      let document = null;
+
+      if (targetProcessId) {
+        try {
+          const result = await api.updateProcess(
+            targetProcessId,
+            baseVersion,
+            targetSpec,
+          );
+          document = result.process;
+        } catch (error) {
+          if (error.status === 409) {
+            const latest = await api.getProcess(targetProcessId);
+            if (latest.process.content_hash === desiredHash) {
+              document = latest.process;
+            } else {
+              throw error;
+            }
+          } else {
+            throw error;
+          }
+        }
+      } else if (forceCreate) {
+        // A new workflow is always an independent process instance, even when
+        // its content and name are identical to an existing workflow.
+        const result = await api.createProcess(targetSpec);
+        document = result.process;
+      } else {
+        // A retry after a lost response must not create a duplicate process.
+        const listed = await api.listProcesses();
+        const duplicate = (listed.processes || []).find(
+          (item) =>
+            item.content_hash === desiredHash &&
+            item.name === targetSpec.name,
+        );
+        if (duplicate) {
+          const existing = await api.getProcess(
+            duplicate.process_id,
+            duplicate.latest_version,
+          );
+          document = existing.process;
+        } else {
+          const result = await api.createProcess(targetSpec);
+          document = result.process;
+        }
+      }
+
+      const processVersionChanged =
+        !targetProcessId || document.version !== baseVersion;
+      if (options.preserveReliabilityDraft && processVersionChanged) {
+        suppressReliabilityReloadRef.current = {
+          processId: document.process_id,
+          version: document.version,
+        };
+      }
+      window.localStorage.setItem(
+        "rfa.currentProcessId",
+        document.process_id,
+      );
+      window.localStorage.setItem("rfa.flowMode", FLOW_MODE_EDIT);
       setProcessId(document.process_id);
       setLatestVersion(document.version);
       setViewingVersion(document.version);
       setSpec(normalizeSpec(document));
       setContentHash(document.content_hash);
       setDirty(false);
-      const versionData = await api.getVersions(document.process_id);
-      setVersions(versionData.versions || []);
-      await refreshProcesses();
-      showToast(
-        result.created
-          ? `已保存 v${document.version} · ${shortHash(document.content_hash)}`
-          : `内容未变化，仍为 v${document.version}`,
-      );
-    } catch (error) {
-      if (error.status === 409) {
-        showToast("保存冲突：服务端已有更新版本，正在重新加载最新版本。");
-        if (processId) await openProcess(processId);
-      } else {
-        const errorIssues = issuesFromError(error);
-        if (errorIssues.length) setIssues(errorIssues);
-        showToast(error.message || "保存失败");
+      setFlowMode(FLOW_MODE_EDIT);
+      try {
+        const versionData = await api.getVersions(document.process_id);
+        setVersions(versionData.versions || []);
+      } catch {
+        // The process is already saved; a stale version list must not
+        // turn a successful save into a reported failure.
       }
+      try {
+        await refreshProcesses();
+      } catch {
+        // Same rule for the sidebar process list.
+      }
+      return { document, validation };
+    },
+    [latestVersion, processId, refreshProcesses],
+  );
+
+  const flushReliabilityEditor = useCallback(async () => {
+    const flush = reliabilityFlushRef.current;
+    if (!flush) return { ok: true, nodes: null, changed: false };
+    return flush();
+  }, []);
+
+  const saveCurrentVersion = useCallback(async () => {
+    if (!spec || busy) return;
+    if (viewingVersion && latestVersion && viewingVersion !== latestVersion) {
+      showToast("当前正在查看历史版本，请切换到最新版本后再保存。");
+      return;
+    }
+    setBusy(true);
+    let reliabilitySaveAttempted = false;
+    try {
+      const editor = await flushReliabilityEditor();
+      if (!editor.ok) {
+        showToast(editor.error || "可靠性参数尚未提交，请先修正后保存。");
+        return;
+      }
+      const editorDraft = Array.isArray(editor.nodes)
+        ? editor.nodes
+        : reliabilityDraftRef.current;
+      const hadReliabilityDraft = editorDraft.length > 0;
+      let document = null;
+      let processChanged = false;
+
+      if (!processId || dirty) {
+        const result = await persistProcessSpec(spec, {
+          processId,
+          baseVersion: latestVersion,
+          preserveReliabilityDraft: hadReliabilityDraft,
+          forceCreate: !processId,
+        });
+        document = result.document;
+        processChanged =
+          !processId ||
+          result.document.version !== latestVersion ||
+          result.document.content_hash !== contentHash;
+      }
+
+      const effectiveProcessId = document?.process_id || processId;
+      const effectiveVersion = document?.version ?? latestVersion;
+      const effectiveHash = document?.content_hash ?? contentHash;
+      const shouldSaveReliability =
+        reliabilityDraftDirty ||
+        Boolean(editor.changed) ||
+        (processChanged && hadReliabilityDraft);
+
+      if (shouldSaveReliability) {
+        if (!effectiveProcessId || !effectiveVersion || !effectiveHash) {
+          throw new Error("当前流程尚未保存，无法保存可靠性配置。");
+        }
+        reliabilityLoadSeqRef.current += 1;
+        setReliabilityProcess({
+          process_id: effectiveProcessId,
+          version: effectiveVersion,
+          content_hash: effectiveHash,
+        });
+        setReliabilityStatus("stale");
+        reliabilitySaveAttempted = true;
+        await api.saveReliability(effectiveProcessId, {
+          process_version: effectiveVersion,
+          process_hash: effectiveHash,
+          nodes: editorDraft,
+        });
+        // Do not trust local state alone. Re-read the binding for the exact
+        // Process IR version/hash that was just saved. This prevents an older
+        // in-flight loadReliability response from restoring "missing".
+        reliabilityLoadSeqRef.current += 1;
+        let binding;
+        try {
+          binding = await api.getReliability(
+            effectiveProcessId,
+            effectiveVersion,
+          );
+        } catch {
+          setReliabilityDraftDirty(false);
+          setReliabilityStatus("unverified");
+          showToast(
+            "Reliability IR 已保存，但绑定状态刷新失败；请刷新页面确认。",
+          );
+          return;
+        }
+        const boundReliability = binding.reliability;
+        const boundProcess = binding.process || null;
+        const isBound =
+          binding.status === "bound" &&
+          boundReliability?.process_version === effectiveVersion &&
+          boundReliability?.process_hash === effectiveHash &&
+          boundProcess?.process_id === effectiveProcessId &&
+          boundProcess?.version === effectiveVersion;
+        if (!isBound) {
+          setReliability(binding.reliability || null);
+          setReliabilityDraftDirty(false);
+          setReliabilityStatus(binding.status || "unverified");
+          showToast(
+            "Reliability IR 已保存，但当前 Process IR 版本未返回有效绑定，请检查后重新保存。",
+          );
+          return;
+        }
+        setReliability(boundReliability);
+        const boundDraft = cloneReliabilityNodes(boundReliability.nodes);
+        reliabilityDraftRef.current = boundDraft;
+        setReliabilityDraft(boundDraft);
+        setReliabilityDraftDirty(false);
+        setReliabilityStatus("bound");
+        setReliabilityStale(binding.stale_revisions || []);
+        setReliabilityProcess({
+          process_id: effectiveProcessId,
+          version: boundReliability.process_version,
+          content_hash: boundReliability.process_hash,
+        });
+        showToast(
+          `可靠性配置已保存并绑定 Process IR v${boundReliability.process_version}`,
+        );
+      } else if (processChanged) {
+        setReliabilityProcess({
+          process_id: document.process_id,
+          version: document.version,
+          content_hash: document.content_hash,
+        });
+        if (!hadReliabilityDraft) {
+          setReliability(null);
+          reliabilityDraftRef.current = [];
+          setReliabilityDraft([]);
+          setReliabilityDraftDirty(false);
+          setReliabilityStatus("missing");
+          setReliabilityStale([]);
+        }
+        showToast(`已保存 Process IR v${document.version}`);
+      } else {
+        showToast("没有需要保存的修改");
+      }
+    } catch (error) {
+      if (reliabilitySaveAttempted) {
+        setReliabilityStatus("error");
+      }
+      const errorIssues = issuesFromError(error);
+      if (errorIssues.length) setIssues(errorIssues);
+      showToast(error.message || "保存失败");
     } finally {
       setBusy(false);
     }
   }, [
     busy,
+    contentHash,
+    dirty,
     latestVersion,
-    openProcess,
+    flushReliabilityEditor,
+    persistProcessSpec,
     processId,
-    refreshProcesses,
+    reliabilityDraft,
+    reliabilityDraftDirty,
     showToast,
     spec,
+    viewingVersion,
   ]);
 
   const saveReliabilityForNode = useCallback(
     async (nodeId, edit) => {
       if (!spec) return { ok: false, message: "当前没有流程草稿" };
-      if (!processId) {
-        return { ok: false, message: "请先保存 Process IR，再保存可靠性配置" };
-      }
-      if (viewingVersion !== latestVersion) {
-        return { ok: false, message: "历史版本只能查看，不能保存可靠性配置" };
-      }
-      if (dirty) {
-        return { ok: false, message: "流程有未保存修改，请先保存流程" };
-      }
-      if (!reliabilityProcess) {
-        return { ok: false, message: "尚未加载当前 Process IR 绑定信息" };
-      }
       const reliabilityNodes = nested.listReliabilityNodes(spec);
       const nodes = buildReliabilityNodes(
         reliabilityNodes,
-        reliability?.nodes || [],
+        reliabilityDraftRef.current,
         nodeId,
         edit,
         { simulationUnit: project.simulation_unit || "day" },
       );
-      setReliabilityBusy(true);
-      try {
-        const result = await api.saveReliability(processId, {
-          process_version: reliabilityProcess.version,
-          process_hash: reliabilityProcess.content_hash,
-          nodes,
-        });
-        setReliability(result.reliability);
-        setReliabilityStatus("bound");
-        setReliabilityStale([]);
-        setReliabilityProcess({
-          process_id: processId,
-          version: result.reliability.process_version,
-          content_hash: result.reliability.process_hash,
-        });
-        showToast(
-          `可靠性配置已保存，绑定 Process IR v${
-            result.reliability.process_version
-          } · ${shortHash(result.reliability.process_hash)}`,
-        );
-        return { ok: true, reliability: result.reliability };
-      } catch (error) {
-        const detail = error.payload?.detail;
-        const issueList =
-          (detail && Array.isArray(detail.issues) && detail.issues) ||
-          (Array.isArray(error.payload?.issues) && error.payload.issues) ||
-          [];
-        const message = issueList.length
-          ? issueList.map((issue) => issue.message).join("；")
-          : error.message || "可靠性配置保存失败";
-        return { ok: false, message };
-      } finally {
-        setReliabilityBusy(false);
-      }
+      reliabilityDraftRef.current = nodes;
+      setReliabilityDraft(nodes);
+      setReliabilityDraftDirty(true);
+      return { ok: true, nodes };
     },
-    [
-      dirty,
-      latestVersion,
-      processId,
-      project,
-      reliability,
-      reliabilityProcess,
-      showToast,
-      spec,
-      viewingVersion,
-    ],
+    [project.simulation_unit, spec],
   );
 
   const refreshExperiments = useCallback(async () => {
@@ -1181,6 +1443,10 @@ export default function App() {
         fail("当前流程有未保存修改，请先保存新版本后再运行仿真。");
         return;
       }
+      if (reliabilityDraftDirty) {
+        fail("可靠性参数草稿尚未保存，请先点击“保存新版本”再继续。");
+        return;
+      }
       if (validationState !== "valid") {
         const validation = await validateNow();
         if (!validation || !validation.valid) {
@@ -1198,11 +1464,14 @@ export default function App() {
         fail(
           issues.length
             ? `仿真参数未就绪：${issues.join("；")}`
-            : "仿真参数未就绪，请补齐阶段故障率、检测率或持续时间。",
+            : "仿真参数未就绪，请补齐阶段故障率、检测率、维修/阶段活动持续时间或阶段总时长。",
         );
         return;
       }
-      if (reliabilityStatus !== "bound") {
+      const bindingMatches =
+        reliabilityProcess?.process_id === processId &&
+        reliabilityProcess?.version === viewingVersion;
+      if (reliabilityStatus !== "bound" || !bindingMatches) {
         fail("当前 Process IR 版本没有绑定 Reliability IR，请先保存可靠性配置。");
         return;
       }
@@ -1217,12 +1486,23 @@ export default function App() {
         fail("随机种子必须是大于等于 0 的整数。");
         return;
       }
+      const reliabilityStep = Number(simulationForm.reliability_step);
+      if (!Number.isFinite(reliabilityStep) || reliabilityStep <= 0) {
+        fail("可靠性判断步长必须是大于 0 的数字。");
+        return;
+      }
+      const reliabilityStepUnit =
+        simulationForm.reliability_step_unit ||
+        DEFAULT_RELIABILITY_STEP_UNIT;
 
       const targets = buildTargetsFromProject(project);
+      const hasCompleteProjectTargets =
+        projectPayload.reliability_target !== null &&
+        projectPayload.readiness_target !== null;
       const payload = {
         entity_count: projectPayload.missile_count,
         simulation_unit: projectPayload.simulation_unit,
-        project: projectPayload,
+        ...(hasCompleteProjectTargets ? { project: projectPayload } : {}),
         simulation_start: simulationStart,
         simulation_duration: projectPayload.simulation_total_time,
         random_seed: randomSeed,
@@ -1230,6 +1510,8 @@ export default function App() {
           simulationForm.failure_policy || "require_failure_exit",
         failure_sampling:
           simulationForm.failure_sampling || "time_to_failure",
+        reliability_step: reliabilityStep,
+        reliability_step_unit: reliabilityStepUnit,
       };
       if (targets) payload.evaluation_targets = targets;
 
@@ -1247,6 +1529,8 @@ export default function App() {
     latestVersion,
     processId,
     project,
+    reliabilityDraftDirty,
+    reliabilityProcess,
     reliabilityReadiness,
     reliabilityStatus,
     runSimulationEvaluation,
@@ -1261,11 +1545,308 @@ export default function App() {
     setSimulationForm((current) => ({ ...current, [key]: value }));
   }, []);
 
+  const toggleOptimizationParameter = useCallback((parameterId) => {
+    setOptimizationSelectedIds((current) =>
+      current.includes(parameterId)
+        ? current.filter((item) => item !== parameterId)
+        : [...current, parameterId],
+    );
+  }, []);
+
+  const startOptimization = useCallback(async () => {
+    if (optimizationBusy) return;
+    setSimulationOpen(true);
+    setOptimizationError("");
+
+    const fail = (message) => {
+      setOptimizationError(message);
+    };
+
+    if (!processId) {
+      fail("请先保存 Process IR。");
+      return;
+    }
+    if (viewingVersion && latestVersion && viewingVersion !== latestVersion) {
+      fail("当前正在查看历史版本，请切换到最新版本后再启动自动优化。");
+      return;
+    }
+    if (dirty) {
+      fail("当前流程有未保存修改，请先保存后再启动自动优化。");
+      return;
+    }
+    if (reliabilityDraftDirty) {
+      fail("可靠性参数草稿尚未保存，请先点击“保存新版本”再继续。");
+      return;
+    }
+    if (validationState !== "valid") {
+      fail("流程结构校验未通过，请先修正校验问题。");
+      return;
+    }
+    if (reliabilityStatus !== "bound" || !reliabilityReadiness?.ready) {
+      fail(
+        reliabilityReadiness?.issues?.length
+          ? `仿真参数未就绪：${reliabilityReadiness.issues.join("；")}`
+          : "当前版本没有完整绑定的 Reliability IR。",
+      );
+      return;
+    }
+
+    const selectedCatalog = optimizationCatalog.filter(
+      (parameter) =>
+        optimizationSelectedIds.includes(parameter.parameter_id) &&
+        parameter.optimizable &&
+        parameter.current_value !== null &&
+        parameter.current_value !== undefined,
+    );
+    if (selectedCatalog.length === 0) {
+      fail("请至少选择一个参与优化的参数。");
+      return;
+    }
+
+    const reliabilityTarget = parseOptionalTarget(
+      project.reliability_target,
+      "装备使用可靠度目标",
+    );
+    const readinessTarget = parseOptionalTarget(
+      project.readiness_target,
+      "战备完好率目标",
+    );
+    if (reliabilityTarget.error) {
+      fail(reliabilityTarget.error);
+      return;
+    }
+    if (readinessTarget.error) {
+      fail(readinessTarget.error);
+      return;
+    }
+    if (reliabilityTarget.value === null && readinessTarget.value === null) {
+      fail("请至少设置一个优化目标。");
+      return;
+    }
+
+    const entityCount = Number(project.missile_count);
+    if (!Number.isInteger(entityCount) || entityCount < 1) {
+      fail("导弹总数量必须是大于等于 1 的整数。");
+      return;
+    }
+    const maxIterations = Number(simulationForm.max_iterations);
+    if (!Number.isInteger(maxIterations) || maxIterations < 1) {
+      fail("优化执行轮数必须是大于等于 1 的整数。");
+      return;
+    }
+    const simulationStart = Number(simulationForm.simulation_start ?? 0);
+    if (!Number.isFinite(simulationStart) || simulationStart < 0) {
+      fail("仿真开始时间必须是大于等于 0 的数字。");
+      return;
+    }
+    const baseSeed = Number(simulationForm.random_seed);
+    if (!Number.isInteger(baseSeed) || baseSeed < 0) {
+      fail("随机种子必须是大于等于 0 的整数。");
+      return;
+    }
+    const reliabilityStep = Number(simulationForm.reliability_step);
+    if (!Number.isFinite(reliabilityStep) || reliabilityStep <= 0) {
+      fail("可靠性判断步长必须是大于 0 的数字。");
+      return;
+    }
+
+    const simulationUnit = project.simulation_unit || "day";
+    const payload = {
+      process_version: viewingVersion || undefined,
+      entity_count: entityCount,
+      simulation_start: simulationStart,
+      simulation_unit: simulationUnit,
+      base_seed: baseSeed,
+      failure_policy:
+        simulationForm.failure_policy || "require_failure_exit",
+      failure_sampling:
+        simulationForm.failure_sampling || "time_to_failure",
+      reliability_step: reliabilityStep,
+      reliability_step_unit:
+        simulationForm.reliability_step_unit ||
+        DEFAULT_RELIABILITY_STEP_UNIT,
+      targets: {
+        overall_reliability_min: reliabilityTarget.value,
+        readiness_min: readinessTarget.value,
+      },
+      parameters: selectedCatalog.map((parameter) => ({
+        parameter_id: parameter.parameter_id,
+        initial_value: Number(parameter.current_value),
+      })),
+      max_iterations: maxIterations,
+    };
+
+    setOptimizationBusy(true);
+    try {
+      const data = await api.startOptimization(processId, payload);
+      setOptimizationJobState(data);
+      setOptimizationIterations(data.iteration_summaries || []);
+      setOptimizationError("");
+    } catch (runError) {
+      fail(formatSimulationError(runError));
+    } finally {
+      setOptimizationBusy(false);
+    }
+  }, [
+    dirty,
+    latestVersion,
+    optimizationBusy,
+    optimizationCatalog,
+    optimizationSelectedIds,
+    processId,
+    project,
+    reliabilityDraftDirty,
+    reliabilityProcess,
+    reliabilityReadiness,
+    reliabilityStatus,
+    simulationForm,
+    validationState,
+    viewingVersion,
+  ]);
+
+  const cancelOptimization = useCallback(async () => {
+    const jobId = optimizationJobState?.job_id;
+    if (!jobId) return;
+    setOptimizationError("");
+    try {
+      const data = await api.cancelOptimization(jobId);
+      setOptimizationJobState(data);
+      setOptimizationIterations(data.iteration_summaries || []);
+    } catch (runError) {
+      setOptimizationError(formatSimulationError(runError));
+    }
+  }, [optimizationJobState?.job_id]);
+
+  const applyOptimization = useCallback(async () => {
+    const jobId = optimizationJobState?.job_id;
+    if (!jobId || !optimizationJobState.best_iteration) return;
+    if (
+      !window.confirm(
+        `确认应用第 ${optimizationJobState.best_iteration} 轮最佳参数并创建新的配置版本吗？`,
+      )
+    ) {
+      return;
+    }
+    setOptimizationApplying(true);
+    setOptimizationError("");
+    try {
+      const result = await api.applyOptimization(jobId, { confirm: true });
+      showToast(
+        `优化参数已应用：Process v${result.process_version} · Reliability r${result.reliability_revision}`,
+      );
+      if (processId) {
+        await openProcess(processId);
+      }
+    } catch (runError) {
+      setOptimizationError(formatSimulationError(runError));
+    } finally {
+      setOptimizationApplying(false);
+    }
+  }, [
+    optimizationJobState?.best_iteration,
+    optimizationJobState?.job_id,
+    openProcess,
+    processId,
+    showToast,
+  ]);
+
   useEffect(() => {
     setSimulationResult(null);
     setSimulationError("");
     setSimulationPhase("idle");
+    setOptimizationJobState(null);
+    setOptimizationIterations([]);
+    setOptimizationCatalog([]);
+    setOptimizationSelectedIds([]);
+    setOptimizationError("");
   }, [processId, viewingVersion]);
+
+  useEffect(() => {
+    if (!processId || !viewingVersion || reliabilityStatus !== "bound") {
+      setOptimizationCatalog([]);
+      setOptimizationSelectedIds([]);
+      setOptimizationLoading(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setOptimizationLoading(true);
+    api
+      .getOptimizationParameters(
+        processId,
+        viewingVersion,
+        project.simulation_unit || "day",
+      )
+      .then((data) => {
+        if (cancelled) return;
+        setOptimizationCatalog(data.parameters || []);
+        setOptimizationSelectedIds([]);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setOptimizationCatalog([]);
+        setOptimizationError(formatSimulationError(error));
+      })
+      .finally(() => {
+        if (!cancelled) setOptimizationLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    processId,
+    project.simulation_unit,
+    reliabilityStatus,
+    spec,
+    viewingVersion,
+  ]);
+
+  useEffect(() => {
+    if (!processId || !viewingVersion) return undefined;
+    let cancelled = false;
+    api
+      .listOptimizations(processId, viewingVersion)
+      .then((data) => {
+        if (cancelled) return;
+        const latest = (data.optimizations || [])[0] || null;
+        setOptimizationJobState(latest);
+        setOptimizationIterations(latest?.iteration_summaries || []);
+      })
+      .catch(() => {
+        // Keep the panel usable even if optimization history is unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [processId, viewingVersion]);
+
+  useEffect(() => {
+    const jobId = optimizationJobState?.job_id;
+    if (!jobId) return undefined;
+    if (
+      ["completed", "cancelled", "interrupted", "failed"].includes(
+        optimizationJobState.status,
+      )
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const data = await api.getOptimization(jobId);
+        if (cancelled) return;
+        setOptimizationJobState(data);
+        setOptimizationIterations(data.iteration_summaries || []);
+      } catch {
+        // A transient polling failure must not clear completed rows.
+      }
+    };
+    poll();
+    const timer = window.setInterval(poll, 900);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [optimizationJobState?.job_id, optimizationJobState?.status]);
 
   const loadVersion = useCallback(
     async (version) => {
@@ -1274,34 +1855,22 @@ export default function App() {
       try {
         const data = await api.getProcess(processId, version);
         const document = data.process;
-        setSpec(ensurePositions(normalizeSpec(document)));
+        const nextSpec = normalizeSpec(document);
+        setSpec(nextSpec);
+        setExpandedBlocks(expandedMapFor(nextSpec));
         setViewingVersion(document.version);
         setDirty(false);
         setContentHash(document.content_hash);
         setIssues([]);
         setSelectedNodeId(null);
         setSelectedEdgeId(null);
-        fitLater();
       } catch (error) {
         showToast(error.message || "加载历史版本失败");
       } finally {
         setBusy(false);
       }
     },
-    [fitLater, processId, showToast],
-  );
-
-  const handleNodeDragStop = useCallback(
-    (_event, node) => {
-      const specPosition = nested.flowPositionToSpec(
-        node.position,
-        node.parentId || null,
-      );
-      mutateSpec((current) =>
-        nested.updateNodePosition(current, node.id, specPosition),
-      );
-    },
-    [mutateSpec],
+    [processId, showToast],
   );
 
   const handleNodesDelete = useCallback(
@@ -1341,8 +1910,9 @@ export default function App() {
       try {
         const text = await file.text();
         const parsed = JSON.parse(text);
-        const imported = ensurePositions(normalizeSpec(parsed));
+        const imported = normalizeSpec(parsed);
         setSpec(imported);
+        setExpandedBlocks(expandedMapFor(imported));
         setProcessId(null);
         setLatestVersion(0);
         setViewingVersion(null);
@@ -1351,13 +1921,12 @@ export default function App() {
         setSelectedNodeId(null);
         setSelectedEdgeId(null);
         setContentHash(null);
-        fitLater();
         showToast(`已导入「${imported.name}」作为新的未保存草稿。`);
       } catch (error) {
         showToast(`导入失败：${error.message}`);
       }
     },
-    [fitLater, showToast],
+    [showToast],
   );
 
   const exportJson = useCallback(() => {
@@ -1776,7 +2345,18 @@ export default function App() {
   }, [agentSessionId, openAgentEvents]);
 
   const buildAgentContext = useCallback(() => {
+    if (flowMode === FLOW_MODE_NEW) {
+      return {
+        mode: FLOW_MODE_NEW,
+        current_process: null,
+        dirty: false,
+        latest_version: 0,
+        viewing_version: null,
+        reliability: null,
+      };
+    }
     return {
+      mode: FLOW_MODE_EDIT,
       current_process: {
         process_id: processId,
         version: viewingVersion || latestVersion || null,
@@ -1797,6 +2377,7 @@ export default function App() {
   }, [
     contentHash,
     dirty,
+    flowMode,
     latestVersion,
     processId,
     reliability,
@@ -1818,6 +2399,7 @@ export default function App() {
         latestVersion,
         viewingVersion,
         dirty,
+        flowMode,
       };
       try {
         const sessionId = await ensureAgentSession();
@@ -1866,6 +2448,7 @@ export default function App() {
       buildAgentContext,
       dirty,
       ensureAgentSession,
+      flowMode,
       latestVersion,
       openAgentEvents,
       processId,
@@ -1886,10 +2469,21 @@ export default function App() {
   }, [agentSessionId, showToast]);
 
   const applyProcessProposal = useCallback(
-    (message) => {
+    async (message) => {
       if (!message?.spec) return;
-      if (!isStructureValid(message.validation)) {
-        showToast("该 Process IR 存在结构错误，不能应用到画布。");
+      const proposalCoverage =
+        message.coverage || message.validation?.coverage;
+      if (
+        !isStructureValid(message.validation) ||
+        message.validation?.valid === false
+      ) {
+        showToast("该 Process IR 存在结构或领域错误，不能应用到画布。");
+        return;
+      }
+      if (proposalCoverage && proposalCoverage.covered === false) {
+        showToast(
+          "需求覆盖不完整，不能应用到画布。请先让 Agent 按覆盖率问题修正。",
+        );
         return;
       }
       const state = agentStateRef.current;
@@ -1897,18 +2491,30 @@ export default function App() {
         message.baseProcessId ||
         agentTaskContextRef.current[message.taskId]?.processId ||
         null;
-      const keepExisting =
-        Boolean(baseProcessId) &&
+      const proposalHash = message.validation?.content_hash;
+      const sameAsCurrent =
         Boolean(state.processId) &&
-        baseProcessId === state.processId;
+        Boolean(proposalHash) &&
+        proposalHash === state.contentHash;
+      const keepExisting =
+        Boolean(state.processId) &&
+        (baseProcessId === state.processId ||
+          (!baseProcessId && sameAsCurrent));
       if (state.spec && state.dirty) {
         const ok = window.confirm(
-          "当前画布有未保存修改。应用 Agent 方案会替换当前草稿，是否继续？",
+          "当前流程有未保存修改。应用 Agent 提案会替换当前草稿，是否继续？",
         );
         if (!ok) return;
       }
-      const nextSpec = ensurePositions(normalizeSpec(message.spec));
+
+      const nextSpec = normalizeSpec(message.spec);
+      const previousDraft =
+        reliabilityDraft.length > 0
+          ? cloneReliabilityNodes(reliabilityDraft)
+          : cloneReliabilityNodes(reliability?.nodes);
+
       setSpec(nextSpec);
+      setExpandedBlocks(expandedMapFor(nextSpec));
       if (keepExisting) {
         setViewingVersion(state.latestVersion);
       } else {
@@ -1916,6 +2522,12 @@ export default function App() {
         setLatestVersion(0);
         setViewingVersion(null);
         setVersions([]);
+        setReliability(null);
+        setReliabilityDraft([]);
+        setReliabilityDraftDirty(false);
+        setReliabilityStatus("missing");
+        setReliabilityStale([]);
+        setReliabilityProcess(null);
       }
       setDirty(true);
       setIssues(message.validation?.issues || []);
@@ -1928,14 +2540,61 @@ export default function App() {
           item.id === message.id ? { ...item, applied: true } : item,
         ),
       );
-      fitLater();
-      showToast(
-        keepExisting
-          ? "已把 Agent 方案应用到当前流程草稿，请检查后手动保存。"
-          : "已把 Agent 方案应用为新的流程草稿，请检查后手动保存。",
-      );
+
+      try {
+        const result = await persistProcessSpec(nextSpec, {
+          processId: keepExisting ? state.processId : null,
+          baseVersion: keepExisting ? state.latestVersion : 0,
+          preserveReliabilityDraft:
+            keepExisting && previousDraft.length > 0,
+          forceCreate: !keepExisting,
+        });
+        const document = result.document;
+        setFlowMode(FLOW_MODE_EDIT);
+        const processChanged =
+          !keepExisting ||
+          document.version !== state.latestVersion ||
+          document.content_hash !== state.contentHash;
+        if (processChanged) {
+          if (keepExisting && previousDraft.length > 0) {
+            reliabilityDraftRef.current = previousDraft;
+            setReliabilityDraft(previousDraft);
+            setReliabilityDraftDirty(true);
+            setReliabilityStatus("stale");
+            setReliabilityStale([]);
+          } else {
+            setReliability(null);
+            reliabilityDraftRef.current = [];
+            setReliabilityDraft([]);
+            setReliabilityDraftDirty(false);
+            setReliabilityStatus("missing");
+            setReliabilityStale([]);
+          }
+          setReliabilityProcess({
+            process_id: document.process_id,
+            version: document.version,
+            content_hash: document.content_hash,
+          });
+        }
+        showToast(
+          keepExisting
+            ? `已应用并保存 Process IR v${document.version}`
+            : `已应用并创建流程 v${document.version}`,
+        );
+      } catch (error) {
+        setDirty(true);
+        showToast(
+          error.message ||
+            "流程图自动保存失败，画布草稿已保留，可点击“保存新版本”重试。",
+        );
+      }
     },
-    [fitLater, showToast],
+    [
+      persistProcessSpec,
+      reliability,
+      reliabilityDraft,
+      showToast,
+    ],
   );
 
   const applyReliabilityProposal = useCallback(
@@ -1972,6 +2631,10 @@ export default function App() {
         nodes: spec.nodes || [],
         proposed: true,
       });
+      const proposedDraft = cloneReliabilityNodes(spec.nodes);
+      reliabilityDraftRef.current = proposedDraft;
+      setReliabilityDraft(proposedDraft);
+      setReliabilityDraftDirty(true);
       setReliabilityStatus("proposed");
       setReliabilityStale([]);
       setReliabilityProcess({
@@ -2030,19 +2693,63 @@ export default function App() {
         return;
       }
       setReliabilityBusy(true);
+      let reliabilitySaveAttempted = false;
       try {
-        const result = await api.saveReliability(state.processId, {
+        reliabilitySaveAttempted = true;
+        await api.saveReliability(state.processId, {
           process_version: spec.process_version,
           process_hash: spec.process_hash,
           nodes: spec.nodes || [],
         });
-        setReliability(result.reliability);
+        reliabilityLoadSeqRef.current += 1;
+        let binding;
+        try {
+          binding = await api.getReliability(
+            state.processId,
+            spec.process_version,
+          );
+        } catch {
+          setReliabilityDraftDirty(false);
+          setReliabilityStatus("unverified");
+          setMessages((current) =>
+            current.map((item) =>
+              item.id === message.id
+                ? { ...item, saved: true, saveError: "已保存，但绑定状态刷新失败；请刷新页面确认。" }
+                : item,
+            ),
+          );
+          return;
+        }
+        const boundReliability = binding.reliability;
+        const boundProcess = binding.process || null;
+        const isBound =
+          binding.status === "bound" &&
+          boundReliability?.process_version === spec.process_version &&
+          boundReliability?.process_hash === spec.process_hash &&
+          boundProcess?.process_id === state.processId &&
+          boundProcess?.version === spec.process_version;
+        if (!isBound) {
+          setReliability(binding.reliability || null);
+          setReliabilityDraftDirty(false);
+          setReliabilityStatus(binding.status || "unverified");
+          setMessages((current) =>
+            current.map((item) =>
+              item.id === message.id
+                ? { ...item, saved: true, saveError: "已保存，但当前 Process IR 版本没有返回有效绑定。" }
+                : item,
+            ),
+          );
+          return;
+        }
+        setReliability(boundReliability);
+        setReliabilityDraft(cloneReliabilityNodes(boundReliability.nodes));
+        setReliabilityDraftDirty(false);
         setReliabilityStatus("bound");
-        setReliabilityStale([]);
+        setReliabilityStale(binding.stale_revisions || []);
         setReliabilityProcess({
           process_id: state.processId,
-          version: result.reliability.process_version,
-          content_hash: result.reliability.process_hash,
+          version: boundReliability.process_version,
+          content_hash: boundReliability.process_hash,
         });
         setMessages((current) =>
           current.map((item) =>
@@ -2051,8 +2758,11 @@ export default function App() {
               : item,
           ),
         );
-        showToast(`可靠性配置已保存为 revision ${result.reliability.revision}`);
+        showToast(`可靠性配置已保存为 revision ${boundReliability.revision}`);
       } catch (error) {
+        if (reliabilitySaveAttempted) {
+          setReliabilityStatus("error");
+        }
         const messageText =
           issuesFromError(error)
             .map((issue) => issue.message)
@@ -2084,12 +2794,22 @@ export default function App() {
   );
 
   const reliabilityNode = useMemo(
-    () => reliabilityNodeFor(reliability, selectedNode?.id),
-    [reliability, selectedNode],
+    () =>
+      reliabilityNodeFor({ nodes: reliabilityDraft }, selectedNode?.id),
+    [reliabilityDraft, selectedNode],
   );
 
   const reliabilityContext = useMemo(() => {
     const staleCount = reliabilityStale.length;
+    const bindingMatches =
+      Boolean(processId) &&
+      Boolean(viewingVersion) &&
+      reliabilityProcess?.process_id === processId &&
+      reliabilityProcess?.version === viewingVersion;
+    const displayStatus =
+      reliabilityStatus === "bound" && !bindingMatches
+        ? "stale"
+        : reliabilityStatus;
     let hint = "";
     if (!processId) {
       hint = "流程尚未保存。保存 Process IR 后才能绑定可靠性配置。";
@@ -2097,17 +2817,19 @@ export default function App() {
       hint = `正在查看历史版本 v${viewingVersion}。可靠性配置只能绑定最新版本 v${latestVersion}。`;
     } else if (dirty) {
       hint = "当前 Process IR 有未保存修改。请先保存流程，再保存可靠性配置，避免错误绑定。";
-    } else if (reliabilityStatus === "loading") {
+    } else if (displayStatus === "loading") {
       hint = "正在加载当前版本的可靠性配置…";
-    } else if (reliabilityStatus === "error") {
+    } else if (displayStatus === "error") {
       hint = "可靠性配置加载失败。";
-    } else if (reliabilityStatus === "stale") {
+    } else if (displayStatus === "stale") {
       hint = `当前 Process IR v${viewingVersion} 尚无可靠性配置。${staleCount} 个旧版本配置仅保留用于历史，不会自动绑定。`;
-    } else if (reliabilityStatus === "missing") {
+    } else if (displayStatus === "missing") {
       hint = `当前 Process IR v${viewingVersion} 尚未配置可靠性。保存后会创建独立 Reliability IR 绑定。`;
-    } else if (reliabilityStatus === "proposed") {
+    } else if (displayStatus === "proposed") {
       hint = "当前显示 Agent 提议的可靠性配置，尚未保存。请检查每个 task 节点并确认保存。";
-    } else if (reliabilityStatus === "bound") {
+    } else if (displayStatus === "unverified") {
+      hint = "Reliability IR 已保存，但绑定状态刷新失败；请刷新页面或重新打开流程确认。";
+    } else if (displayStatus === "bound") {
       const expectedUnit = lambdaUnitFor(project.simulation_unit || "day");
       const unitMismatch = (reliability?.nodes || []).some(
         (node) =>
@@ -2120,16 +2842,12 @@ export default function App() {
         : `可靠性配置已绑定当前 Process IR v${viewingVersion}。`;
     }
     const canSave =
-      Boolean(processId) &&
-      viewingVersion === latestVersion &&
-      !dirty &&
-      Boolean(reliabilityProcess) &&
-      reliabilityStatus !== "loading" &&
-      reliabilityStatus !== "error";
+      Boolean(spec) &&
+      (!latestVersion || viewingVersion === latestVersion);
     return {
       process: reliabilityProcess,
       reliability,
-      status: reliabilityStatus,
+      status: displayStatus,
       staleCount,
       hint,
       canSave,
@@ -2146,6 +2864,7 @@ export default function App() {
     reliabilityProcess,
     reliabilityStale,
     reliabilityStatus,
+    spec,
     viewingVersion,
   ]);
 
@@ -2180,7 +2899,7 @@ export default function App() {
           processes={processes}
           activeProcessId={processId}
           onOpenProcess={openProcess}
-          onNewProcess={() => createNewProcess()}
+          onNewProcess={handleNewProcess}
           onImport={handleImportClick}
           agentStatus={agentStatus}
           currentTool={currentTool}
@@ -2196,96 +2915,106 @@ export default function App() {
             project={project}
             onChange={updateProject}
             validation={projectValidation}
-            onOpenSimulation={() => setSimulationOpen(true)}
-            simulationOpen={simulationOpen}
-            collapsed={projectCollapsed}
-            onToggleCollapsed={() =>
-              setProjectCollapsed((current) => !current)
-            }
-          />
-
-          <Toolbar
-            spec={spec}
             processId={processId}
-            dirty={dirty}
-            busy={busy}
             contentHash={contentHash}
             validationState={validationState}
             versions={versions}
+            processes={processes}
             latestVersion={latestVersion}
             viewingVersion={viewingVersion}
             onVersionChange={loadVersion}
-            onValidate={validateNow}
-            onSave={saveProcess}
-            onAutoLayout={autoLayout}
-            onFitView={() => fitView({ padding: 0.22, duration: 300 })}
-            onAddNode={addNode}
-            onImport={handleImportClick}
-            onExport={exportJson}
+            onOpenProcess={openProcess}
+            onNewProcess={handleNewProcess}
             onReload={() => processId && openProcess(processId)}
             onOpenSimulation={() => setSimulationOpen((current) => !current)}
             simulationOpen={simulationOpen}
-            simulationRunning={simulationRunning}
-            simulationPhase={simulationPhase}
+            onSave={saveCurrentVersion}
             onRunSimulation={startSimulation}
-            onExpandAll={expandAllBlocks}
-            onCollapseAll={collapseAllBlocks}
+            onValidate={validateNow}
+            validating={validationState === "checking"}
+            busy={busy}
+            dirty={dirty || reliabilityDraftDirty}
+            simulationRunning={simulationRunning}
           />
 
           <div className="canvas-card">
-            <ReactFlow
-              nodes={rfNodes}
-              edges={rfEdges}
-              nodeTypes={nodeTypes}
-              edgeTypes={edgeTypes}
-              onNodesChange={onNodesChange}
-              onEdgesChange={onEdgesChange}
-              onNodeClick={(_event, node) => {
-                setSelectedNodeId(node.id);
-                setSelectedEdgeId(null);
-                setInspectorTab("business");
-              }}
-              onNodeDoubleClick={(_event, node) => {
-                if (node.type === "subprocess") handleToggleBlock(node.id);
-              }}
-              onEdgeClick={(_event, edge) => {
-                setSelectedEdgeId(edge.id);
-                setSelectedNodeId(null);
-                setInspectorTab("business");
-              }}
-              onPaneClick={() => {
-                setSelectedNodeId(null);
-                setSelectedEdgeId(null);
-                setInspectorTab("business");
-              }}
-              onNodeDragStop={handleNodeDragStop}
-              onNodesDelete={handleNodesDelete}
-              onEdgesDelete={handleEdgesDelete}
-              onConnect={handleConnect}
-              minZoom={0.3}
-              maxZoom={1.8}
-              fitView
-              fitViewOptions={{ padding: 0.18, minZoom: 0.4, maxZoom: 1.15 }}
-              proOptions={{ hideAttribution: true }}
-              deleteKeyCode={["Backspace", "Delete"]}
-              connectionLineStyle={{ stroke: "#7c3aed", strokeWidth: 1.8 }}
+            <div className="canvas-lock-tip">
+              画布已固定 · 滚轮上下浏览 · 点击模块编辑
+            </div>
+            <div
+              className="canvas-scroll"
+              ref={canvasScrollRef}
+              onScroll={handleCanvasScroll}
             >
-              <Background color="#dbe3ec" gap={22} size={1.2} />
-              <MiniMap
-                pannable
-                zoomable
-                nodeColor={(node) =>
-                  ({
-                    start: "#10b981",
-                    end: "#3b82f6",
-                    decision: "#f59e0b",
-                    task: "#6479cb",
-                    subprocess: "#7c3aed",
-                  })[node.type] || "#94a3b8"
+              <div
+                className="canvas-content"
+                style={
+                  canvasContentBounds.width > 0 &&
+                  canvasContentBounds.height > 0
+                    ? {
+                        width: `${canvasContentBounds.width}px`,
+                        height: `${canvasContentBounds.height}px`,
+                      }
+                    : undefined
                 }
-              />
-              <Controls showInteractive={false} />
-            </ReactFlow>
+              >
+                <ReactFlow
+                  nodes={rfNodes}
+                  edges={rfEdges}
+                  nodeTypes={nodeTypes}
+                  edgeTypes={edgeTypes}
+                  fitView={false}
+                  nodesDraggable={false}
+                  nodesConnectable={false}
+                  edgesFocusable={false}
+                  edgesReconnectable={false}
+                  panOnDrag={false}
+                  panOnScroll={false}
+                  selectionOnDrag={false}
+                  zoomOnScroll={false}
+                  zoomOnPinch={false}
+                  zoomOnDoubleClick={false}
+                  preventScrolling={false}
+                  onNodesChange={onNodesChange}
+                  onEdgesChange={onEdgesChange}
+                  onNodeClick={(_event, node) => {
+                    setSelectedNodeId(node.id);
+                    setSelectedEdgeId(null);
+                    setInspectorTab("business");
+                  }}
+                  onNodeDoubleClick={(_event, node) => {
+                    if (node.type === "subprocess") handleToggleBlock(node.id);
+                  }}
+                  onPaneClick={() => {
+                    setSelectedNodeId(null);
+                    setSelectedEdgeId(null);
+                    setInspectorTab("business");
+                  }}
+                  onNodesDelete={handleNodesDelete}
+                  onEdgesDelete={handleEdgesDelete}
+                  minZoom={1}
+                  maxZoom={1}
+                  defaultViewport={{ x: 0, y: 0, zoom: 1 }}
+                  proOptions={{ hideAttribution: true }}
+                  deleteKeyCode={["Backspace", "Delete"]}
+                >
+                  <Background color="#cbd5e1" gap={18} size={1} />
+                  <MiniMap
+                    pannable={false}
+                    zoomable={false}
+                    nodeColor={(node) =>
+                      ({
+                        start: "#10b981",
+                        end: "#3b82f6",
+                        decision: "#f59e0b",
+                        task: "#6479cb",
+                        subprocess: "#94a3b8",
+                      })[node.type] || "#94a3b8"
+                    }
+                  />
+                </ReactFlow>
+              </div>
+            </div>
             {preview?.svg && preview.visible && (
               <div className="canvas-preview-overlay">
                 <div className="canvas-preview-toolbar">
@@ -2368,9 +3097,11 @@ export default function App() {
             project={project}
             projectValidation={projectValidation}
             reliabilityReadiness={reliabilityReadiness}
+            reliabilityDraftDirty={reliabilityDraftDirty}
             validationState={validationState}
             form={simulationForm}
             onFormChange={updateSimulationForm}
+            onProjectChange={updateProject}
             onRun={startSimulation}
             running={simulationRunning}
             phase={simulationPhase}
@@ -2380,6 +3111,18 @@ export default function App() {
             experimentLoading={experimentLoading}
             onListExperiments={refreshExperiments}
             onLoadExperiment={loadExperiment}
+            optimizationJob={optimizationJobState}
+            optimizationIterations={optimizationIterations}
+            optimizationCatalog={optimizationCatalog}
+            optimizationSelectedIds={optimizationSelectedIds}
+            optimizationLoading={optimizationLoading}
+            optimizationBusy={optimizationBusy}
+            optimizationApplying={optimizationApplying}
+            optimizationError={optimizationError}
+            onToggleOptimizationParameter={toggleOptimizationParameter}
+            onStartOptimization={startOptimization}
+            onCancelOptimization={cancelOptimization}
+            onApplyOptimization={applyOptimization}
           />
 
           <IssuesBar issues={issues} validationState={validationState} />
@@ -2396,6 +3139,7 @@ export default function App() {
           selectedEdge={selectedEdge}
           reliabilityNode={reliabilityNode}
           reliabilityContext={reliabilityContext}
+          reliabilityByNode={reliabilityByNode}
           onUpdateNode={updateNode}
           onDeleteNode={deleteNode}
           onUpdateEdge={updateEdge}
@@ -2403,8 +3147,19 @@ export default function App() {
           onUpdateProcess={updateProcess}
           onLoadVersion={loadVersion}
           onSaveReliability={saveReliabilityForNode}
+          reliabilityFlushRef={reliabilityFlushRef}
+          key={selectedNodeId || "no-node"}
           project={project}
           initialTab={inspectorTab}
+          onSelectNode={(nodeId) => {
+            setSelectedNodeId(nodeId);
+            setSelectedEdgeId(null);
+            setInspectorTab("business");
+          }}
+          onClearSelection={() => {
+            setSelectedNodeId(null);
+            setSelectedEdgeId(null);
+          }}
         />
       </div>
 

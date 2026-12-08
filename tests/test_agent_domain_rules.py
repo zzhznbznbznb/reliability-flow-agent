@@ -163,3 +163,28 @@ def test_domain_rules_find_exact_duty_block_even_after_exit_duty() -> None:
     assert "equipment_domain_duty_missing_subflow" not in {
         issue["code"] for issue in issues
     }
+
+
+def test_domain_rules_reject_static_fault_placeholder() -> None:
+    from app.domain.process_ir import Effect
+
+    spec = _spec(NESTED)
+    storage = next(node for node in spec.nodes if node.id == "n_storage")
+    inspection = next(
+        node for node in storage.subflow.nodes if node.id == "s_inspect"
+    )
+    inspection.on_complete = [
+        Effect(op="set_attribute", name="storage_test_fault", value=False)
+    ]
+    issues = validate_equipment_support_domain(spec)
+    assert "equipment_domain_static_fault_placeholder" in {
+        issue["code"] for issue in issues
+    }
+
+
+def test_domain_rules_allow_business_outcome_attribute_condition() -> None:
+    spec = _spec(NESTED)
+    issues = validate_equipment_support_domain(spec)
+    assert "equipment_domain_storage_fault_condition_not_runtime_result" not in {
+        issue["code"] for issue in issues
+    }

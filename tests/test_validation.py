@@ -62,16 +62,31 @@ def test_end_reference_errors_are_reported() -> None:
     assert "end_node_not_listed" in codes
 
 
-def test_duration_rules_are_enforced() -> None:
+def test_ordinary_task_duration_is_optional() -> None:
     data = minimal_process_dict()
     data["nodes"][1]["duration"] = None
-    codes = issue_codes(validate_process(spec_from(data)).issues)
-    assert "missing_duration" in codes
+    result = validate_process(spec_from(data))
+    codes = issue_codes(result.issues)
+    assert "missing_duration" not in codes
+    assert result.config_pending is False
+    assert result.simulation_ready is True
 
     data = minimal_process_dict()
     data["nodes"][0]["duration"] = 0
     codes = issue_codes(validate_process(spec_from(data)).issues)
     assert "duration_not_allowed" in codes
+
+
+def test_repair_duration_is_required() -> None:
+    data = minimal_process_dict()
+    data["nodes"][1]["name"] = "维修"
+    data["nodes"][1]["id"] = "repair"
+    data["nodes"][1]["duration"] = None
+    data["edges"][0]["from"] = "start"
+    data["edges"][0]["to"] = "repair"
+    data["edges"][1]["from"] = "repair"
+    codes = issue_codes(validate_process(spec_from(data)).issues)
+    assert "missing_duration" in codes
 
 
 def test_decision_branch_rules_are_enforced() -> None:
@@ -300,3 +315,77 @@ def test_nan_numeric_condition_is_rejected() -> None:
     }
     codes = issue_codes(validate_process(spec_from(data)).issues)
     assert "invalid_comparison_value" in codes
+
+def _open_loop_subflow_process(block_id: str, block_name: str) -> dict:
+    return {
+        "schema_version": "process-ir/1.1",
+        "name": "开放阶段校验测试",
+        "status_catalog": [],
+        "start_node_id": "start",
+        "end_node_ids": ["end"],
+        "nodes": [
+            {"id": "start", "type": "start", "name": "开始"},
+            {
+                "id": block_id,
+                "type": "subprocess",
+                "name": block_name,
+                "subflow": {
+                    "start_node_id": "s_start",
+                    "end_node_ids": ["s_end"],
+                    "nodes": [
+                        {"id": "s_start", "type": "start", "name": "开始"},
+                        {"id": "s_work", "type": "task", "name": "工作", "duration": 1},
+                        {"id": "s_test", "type": "task", "name": "测试", "duration": 1},
+                        {"id": "s_dec", "type": "decision", "name": "是否继续"},
+                        {"id": "s_end", "type": "end", "name": "结构出口"},
+                    ],
+                    "edges": [
+                        {"id": "se_start_work", "from": "s_start", "to": "s_work", "kind": "normal"},
+                        {"id": "se_work_test", "from": "s_work", "to": "s_test", "kind": "normal"},
+                        {"id": "se_test_dec", "from": "s_test", "to": "s_dec", "kind": "normal"},
+                        {
+                            "id": "se_dec_work",
+                            "from": "s_dec",
+                            "to": "s_work",
+                            "kind": "conditional",
+                            "condition": {"op": "eq", "field": "test_detected", "value": True},
+                        },
+                        {"id": "se_dec_continue", "from": "s_dec", "to": "s_work", "kind": "default"},
+                    ],
+                },
+            },
+            {"id": "end", "type": "end", "name": "结束"},
+        ],
+        "edges": [
+            {"id": "e_start_block", "from": "start", "to": block_id, "kind": "normal"},
+            {
+                "id": "e_block_end",
+                "from": block_id,
+                "to": "end",
+                "kind": "normal",
+                "subflow_exit": "s_end",
+            },
+        ],
+    }
+
+
+def test_open_duty_subflow_allows_unreachable_structural_end() -> None:
+    result = validate_process(
+        spec_from(_open_loop_subflow_process("sub_duty", "值班子流程"))
+    )
+    assert result.valid is True
+    codes = issue_codes(result.issues)
+    assert "unreachable_node" not in codes
+    assert "unreachable_end" not in codes
+    assert "cycle_without_exit" not in codes
+
+
+def test_closed_subflow_still_rejects_unreachable_end() -> None:
+    result = validate_process(
+        spec_from(_open_loop_subflow_process("sub_regular", "普通子流程"))
+    )
+    codes = issue_codes(result.issues)
+    assert result.valid is False
+    assert "unreachable_node" in codes
+    assert "unreachable_end" in codes
+    assert "cycle_without_exit" in codes

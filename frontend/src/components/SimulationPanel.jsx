@@ -8,23 +8,9 @@ import {
   targetStatusLabel,
   targetStatusTone,
 } from "../simulation";
-import { lambdaUnitLabel, unitLabel } from "../project.js";
+import { unitLabel } from "../project.js";
 
-const FAILURE_POLICIES = [
-  { value: "require_failure_exit", label: "必须有故障出口（require_failure_exit）" },
-  { value: "stop_entity", label: "无故障出口时停止设备（stop_entity）" },
-];
-
-const FAILURE_SAMPLING_MODES = [
-  {
-    value: "time_to_failure",
-    label: "任务内故障时刻抽样（time_to_failure，推荐）",
-  },
-  {
-    value: "interval_end",
-    label: "任务完成时区间抽样（interval_end，Phase 3 兼容）",
-  },
-];
+const CURRENT_RUNTIME_SEMANTIC_VERSION = "stepwise-cumulative/2.0";
 
 const PHASE_LABELS = {
   idle: "未运行",
@@ -98,15 +84,27 @@ function NodeTable({ nodes, unit }) {
     per_month: `次/${unitLabel("month")}`,
     per_year: `次/${unitLabel("year")}`,
   };
+  const parameterLabel = (node) => {
+    if (node.distribution === "weibull") {
+      return `Weibull β=${formatNumber(node.beta, 4)} · η=${formatNumber(
+        node.eta,
+        4,
+      )} ${unit}`;
+    }
+    return `指数 λ=${node.lambda ?? "—"} ${
+      lambdaLabels[node.lambda_unit] || node.lambda_unit || ""
+    }`;
+  };
   return (
     <div className="result-section">
       <div className="section-heading">
         <h3>可靠性节点 / 阶段指标</h3>
-        <span className="section-note">实际统计与理论指标分列</span>
+        <span className="section-note">实际统计与理论指标分离</span>
       </div>
       <p className="help">
-        只有阶段节点配置故障率 λ。逐时间步抽样的理论存活概率是各步 R(t) 的乘积，
-        与单次 exp(-λT) 的口径不同；实际故障频率来自本次仿真。
+        指数分布按累计暴露故障概率 P_fail(t)=1-exp(-λ×t) 抽样，Weibull 按
+        P_fail(t)=1-exp(-((t/η)^β)) 抽样。t 是贮存和值班共享的累计暴露时间；
+        累计越久当步故障概率越高，维修完成后才清零。
       </p>
       {nodes.length === 0 ? (
         <p className="issues-empty">没有参与可靠性计算的节点。</p>
@@ -118,13 +116,12 @@ function NodeTable({ nodes, unit }) {
                 <th>节点</th>
                 <th>类型</th>
                 <th>阶段主任务</th>
-                <th>λ</th>
+                <th>分布参数</th>
                 <th>访问</th>
                 <th>抽样</th>
                 <th>故障</th>
                 <th>实际故障频率</th>
                 <th>设备平均理论可靠度</th>
-                <th>联合理论无故障概率</th>
               </tr>
             </thead>
             <tbody>
@@ -141,20 +138,12 @@ function NodeTable({ nodes, unit }) {
                       : ""}
                   </td>
                   <td>{node.stage_task_id || "—"}</td>
-                  <td>
-                    {node.lambda}
-                    <div className="table-subtext">
-                      {lambdaLabels[node.lambda_unit] || node.lambda_unit}
-                    </div>
-                  </td>
+                  <td>{parameterLabel(node)}</td>
                   <td>{node.visit_count}</td>
                   <td>{node.sample_count}</td>
                   <td>{node.failure_count}</td>
                   <td>{formatPercent(node.empirical_failure_frequency, 4)}</td>
                   <td>{formatNumber(node.mean_entity_theoretical_reliability, 6)}</td>
-                  <td>
-                    {formatNumber(node.joint_theoretical_no_failure_probability, 6)}
-                  </td>
                 </tr>
               ))}
             </tbody>
@@ -162,7 +151,7 @@ function NodeTable({ nodes, unit }) {
         </div>
       )}
       <p className="help">
-        仿真单位：{unit}。阶段故障率单位必须与仿真单位一致。
+        仿真单位：{unit}；阶段分布参数已按仿真单位换算。指数与 Weibull 共用同一阶段累计年龄。
       </p>
     </div>
   );
@@ -219,6 +208,7 @@ const END_STATE_LABELS = {
   good: "正常结束",
   bad: "异常结束",
   unknown: "未知",
+  ongoing: "持续运行中",
 };
 
 function EntityTable({ entities }) {
@@ -275,196 +265,435 @@ function EntityTable({ entities }) {
   );
 }
 
-function ResultView({ result }) {
-  const { simulation, evaluation, explanation } = result;
-  const overall = evaluation.overall;
-  const unit = unitLabel(simulation.simulation_unit || "day");
-  const availabilityNote = overall.availability_evaluable
-    ? "按结束时明确状态计算"
-    : "存在未知结束状态，不可评价";
-  const totalTime =
-    simulation.simulation_duration ??
-    simulation.project?.simulation_total_time ??
-    "N/A";
-  const eventCounts = {};
-  for (const event of simulation.events || []) {
-    const key = event.event_type || "unknown";
-    eventCounts[key] = (eventCounts[key] || 0) + 1;
+function averageMetric(iterations, key) {
+  const values = (iterations || [])
+    .map((item) => Number(item?.[key]))
+    .filter((value) => Number.isFinite(value));
+  if (values.length === 0) return null;
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+const PARAMETER_TYPE_LABELS = {
+  stage_lambda: "λ",
+  stage_weibull_beta: "Weibull β（形状参数）",
+  stage_weibull_eta: "Weibull η（尺度参数）",
+  detection_rate: "Ft",
+  repair_duration: "维修时间",
+};
+
+const PARAMETER_UNIT_LABELS = {
+  per_hour: "次/小时",
+  per_day: "次/天",
+  per_month: "次/月",
+  per_year: "次/年",
+  hour: "小时",
+  day: "天",
+  month: "月",
+  year: "年",
+};
+
+const WEIBULL_ETA_UNIT_LABELS = {
+  per_hour: "小时",
+  per_day: "天",
+  per_month: "月",
+  per_year: "年",
+};
+
+function parameterUnitLabel(parameter) {
+  const rawUnit = parameter?.unit;
+  if (!rawUnit) return "";
+  if (parameter?.parameter_type === "stage_weibull_eta") {
+    return WEIBULL_ETA_UNIT_LABELS[rawUnit] || rawUnit;
   }
-  const eventRows = Object.entries(eventCounts).sort(
-    (left, right) => right[1] - left[1],
+  return PARAMETER_UNIT_LABELS[rawUnit] || rawUnit;
+}
+
+function parameterLabel(parameter) {
+  const typeLabel =
+    PARAMETER_TYPE_LABELS[parameter?.parameter_type] ||
+    parameter?.parameter_type ||
+    "参数";
+  const unitLabelText = parameterUnitLabel(parameter);
+  const unit = unitLabelText ? `（${unitLabelText}）` : "";
+  return `${parameter?.node_name || parameter?.node_id || "节点"} · ${typeLabel}${unit}`;
+}
+
+const OPTIMIZATION_STOP_REASON_LABELS = {
+  targets_met_search_complete: "所有目标达成，且搜索已按精度完成",
+  search_budget_exhausted: "搜索预算耗尽，未声明全局最优",
+  no_improvement: "连续多轮没有改善",
+  no_feasible_solution: "未找到满足目标的参数组合",
+  user_cancelled: "用户取消",
+  target_achieved: "找到达标方案（旧记录）",
+  max_iterations: "达到搜索预算上限（旧记录）",
+  no_new_candidate: "没有新的候选组合（旧记录）",
+  service_restarted: "服务重启，任务中断",
+};
+
+const OPTIMIZATION_PHASE_LABELS = {
+  feasibility: "寻找达标方案",
+  stage_lambda: "优化故障率 λ",
+  stage_weibull_eta: "优化 Weibull η",
+  stage_weibull_beta: "优化 Weibull β",
+  repair_duration: "优化维修时间",
+  detection_rate: "优化检测率 Ft",
+  complete: "搜索完成",
+};
+
+const OPTIMIZATION_PRIORITY_LABELS = {
+  stage_lambda: "1 · 故障率 λ 最大化",
+  stage_weibull_eta: "Weibull η 最小化（提高风险暴露）",
+  stage_weibull_beta: "Weibull β 按指标裕度择优（非单调）",
+  repair_duration: "2 · 维修时间最大化",
+  detection_rate: "3 · 检测率 Ft 最小化",
+};
+
+function optimizationStopReasonLabel(reason) {
+  return (
+    OPTIMIZATION_STOP_REASON_LABELS[reason] ||
+    reason ||
+    "未记录停止原因"
   );
+}
+
+function OptimizationSummary({ job, iterations = [] }) {
+  if (!job) return null;
+  const iterationRows =
+    (iterations || []).length > 0
+      ? iterations
+      : job.iteration_summaries || [];
+  const completedCount =
+    iterationRows.length || job.completed_iterations || 0;
+  const averageReliability = averageMetric(
+    iterationRows,
+    "overall_reliability",
+  );
+  const averageReadiness = averageMetric(iterationRows, "readiness");
+  const initialById = new Map(
+    (job.initial_parameters || []).map((item) => [item.parameter_id, item]),
+  );
+  const finalParameters =
+    (job.final_parameters || []).length > 0
+      ? job.final_parameters
+      : job.best_parameters || [];
+  const rows =
+    finalParameters.length > 0
+      ? finalParameters
+      : job.initial_parameters || [];
+  const targets = job.targets || {};
+  const targetText = (value) =>
+    value === null || value === undefined
+      ? "未设置"
+      : formatPercent(Number(value), 4);
+  const running = ["pending", "running"].includes(job.status);
+  const met = job.targets_met === true;
+  const pending = job.targets_met === null || job.targets_met === undefined;
+  const statusTone = running ? "warn" : met ? "good" : pending ? "warn" : "bad";
+  const statusLabel = running
+    ? "优化进行中"
+    : met
+      ? "目标达成"
+      : pending
+        ? "目标待确认"
+        : "目标未达成";
+
+  return (
+    <div className="result-section">
+      <div className="section-heading">
+        <h3>自动优化结论</h3>
+        <span className={`pill ${statusTone}`}>{statusLabel}</span>
+      </div>
+      <div className="metric-grid">
+        <div className="metric-card">
+          <span className="metric-label">装备使用可靠度</span>
+          <strong className="metric-value">
+            最优值 {formatPercent(job.best_overall_reliability, 4)}
+          </strong>
+          <span className="metric-note">
+            {completedCount > 0
+              ? `${completedCount} 轮平均值：${formatPercent(
+                  averageReliability,
+                  4,
+                )}`
+              : "暂无已完成轮次平均值"}
+          </span>
+          <span className="metric-note">
+            目标值：{targetText(targets.overall_reliability_min)}
+          </span>
+        </div>
+        <div className="metric-card">
+          <span className="metric-label">战备完好率</span>
+          <strong className="metric-value">
+            最优值 {formatPercent(job.best_readiness, 4)}
+          </strong>
+          <span className="metric-note">
+            {completedCount > 0
+              ? `${completedCount} 轮平均值：${formatPercent(
+                  averageReadiness,
+                  4,
+                )}`
+              : "暂无已完成轮次平均值"}
+          </span>
+          <span className="metric-note">
+            目标值：{targetText(targets.readiness_min)}
+          </span>
+        </div>
+      </div>
+      <p className="agent-proposal-meta">
+        实际仿真 {job.completed_iterations || 0} 轮
+        {job.best_iteration ? ` · 最佳轮次第 ${job.best_iteration} 轮` : ""}
+        {job.search_phase
+          ? ` · 停止阶段：${
+              OPTIMIZATION_PHASE_LABELS[job.search_phase] || job.search_phase
+            }`
+          : ""}
+      </p>
+      <p className="agent-proposal-meta">
+        停止原因：{optimizationStopReasonLabel(job.stop_reason)}
+        {job.search_completed
+          ? "。搜索已按当前精度完成。"
+          : "。这不是全局最优声明。"}
+      </p>
+      <p className="agent-proposal-meta">
+        运行语义：{job.runtime_semantic_version || "旧记录未记录"}
+      </p>
+      {rows.length > 0 && (
+        <div className="table-scroll">
+          <table className="result-table">
+            <thead>
+              <tr>
+                <th>参数</th>
+                <th>初始值</th>
+                <th>最终值</th>
+                <th>优化优先级</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((parameter, index) => (
+                <tr key={parameter.parameter_id}>
+                  <td>{parameterLabel(parameter)}</td>
+                  <td>
+                    {formatNumber(
+                      initialById.get(parameter.parameter_id)?.value,
+                      6,
+                    )}
+                  </td>
+                  <td>{formatNumber(parameter.value, 6)}</td>
+                  <td>
+                    {`${index + 1}. ${
+                      OPTIMIZATION_PRIORITY_LABELS[
+                        parameter.parameter_type
+                      ] || "未设置"
+                    }`}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OptimizationIterationTable({ iterations, job, unit }) {
+  const rows = iterations || [];
+  const definitionSource =
+    job?.selected_parameters?.length > 0
+      ? job.selected_parameters
+      : rows[0]?.parameters || [];
+  const columns = definitionSource.map((parameter) => ({
+    id: parameter.parameter_id,
+    label: parameterLabel(parameter),
+  }));
+  const rowParameter = (row, parameterId) =>
+    (row.parameters || []).find(
+      (parameter) => parameter.parameter_id === parameterId,
+    );
+
+  return (
+    <div className="result-section">
+      <div className="section-heading">
+        <h3>自动优化逐轮结果</h3>
+        <span className="section-note">
+          每轮一次仿真 · 仿真单位 {unit}
+        </span>
+      </div>
+      {rows.length === 0 ? (
+        <p className="issues-empty">暂无自动优化逐轮结果。</p>
+      ) : (
+        <div className="table-scroll">
+          <table className="result-table">
+            <thead>
+              <tr>
+                <th>迭代轮次</th>
+                <th>装备使用可靠度</th>
+                <th>战备完好率</th>
+                <th>窗口截止状态</th>
+                {columns.map((column) => (
+                  <th key={column.id}>{column.label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.iteration_index}>
+                  <td>第 {row.iteration_index} 轮</td>
+                  <td>{formatPercent(row.overall_reliability, 4)}</td>
+                  <td>{formatPercent(row.readiness, 4)}</td>
+                  <td>
+                    {row.window_truncated
+                      ? `有 ${row.pending_entity_count || 0} 台未完成 / ${
+                          row.open_repair_count || 0
+                        } 项维修未完成`
+                      : "窗口内无待处理"}
+                  </td>
+                  {columns.map((column) => (
+                    <td key={`${row.iteration_index}-${column.id}`}>
+                      {formatNumber(rowParameter(row, column.id)?.value, 6)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TimePlanSummary({ job, unit }) {
+  const plan = job?.time_plan;
+  if (!plan) {
+    return (
+      <div className="result-section">
+        <div className="section-heading">
+          <h3>自动仿真时间估算</h3>
+        </div>
+        <p className="issues-empty">
+          启动自动优化后，后端会根据当前流程结构自动估算并冻结仿真时间窗口。
+        </p>
+      </div>
+    );
+  }
+  const planUnit = plan.unit || unit || "day";
+  const estimatedDuration =
+    plan.estimated_duration ??
+    plan.total_duration ??
+    job?.simulation_total_time;
+  const hasStatus = typeof plan.status === "string";
+  const approximate =
+    plan.status === "approximate" || plan.approximate === true;
+  const statusLabel = !hasStatus
+    ? "历史估算记录"
+    : approximate
+      ? "近似估算"
+      : "估算成功";
+  const statusTone = !hasStatus ? "" : approximate ? "warn" : "good";
+  return (
+    <div className="result-section">
+      <div className="section-heading">
+        <h3>自动仿真时间估算</h3>
+        <span className={`pill ${statusTone}`}>{statusLabel}</span>
+      </div>
+      <div className="metric-grid">
+        <MetricCard
+          label="自动估算仿真总时间"
+          value={`${formatNumber(estimatedDuration, 2)} ${unitLabel(
+            planUnit,
+          )}`}
+          note={`窗口：${formatNumber(plan.simulation_start, 2)} → ${formatNumber(
+            plan.simulation_end,
+            2,
+          )} ${unitLabel(planUnit)}`}
+        />
+      </div>
+    </div>
+  );
+}
+
+function ResultView({
+  result,
+  optimizationIterations = [],
+  optimizationJob = null,
+  unit = "day",
+}) {
+  const runtimeVersion = result?.simulation?.runtime_semantic_version;
+  const legacyRuntime =
+    runtimeVersion &&
+    runtimeVersion !== CURRENT_RUNTIME_SEMANTIC_VERSION;
+  const manualOverall = result?.evaluation?.overall || null;
+  const manualUnit = result?.simulation?.simulation_unit || unit;
+  const averageReliability = averageMetric(
+    optimizationIterations,
+    "overall_reliability",
+  );
+  const averageReadiness = averageMetric(
+    optimizationIterations,
+    "readiness",
+  );
+  const hasOptimization = (optimizationIterations || []).length > 0;
+  // Optimization rows represent the active automatic result mode. Manual
+  // result state is never overwritten; it is simply not used for the cards
+  // while automatic optimization results are being displayed.
+  const showAverageCards = hasOptimization;
+  const showManualCards = Boolean(manualOverall) && !hasOptimization;
 
   return (
     <div className="simulation-results">
-      <div className="simulation-meta">
-        {result.result_id && (
-          <span className="pill good">结果 {result.result_id}</span>
-        )}
-        {simulation.project?.name && (
-          <span className="pill good">{simulation.project.name}</span>
-        )}
-        <span className="pill">Process v{simulation.process_version}</span>
-        <span className="pill">Reliability r{simulation.reliability_revision}</span>
-        <span className="pill">导弹/设备 {simulation.entity_count}</span>
-        <span className="pill">仿真单位 {unit}</span>
-        <span className="pill">
-          仿真开始 {simulation.simulation_start} {unit}
-        </span>
-        <span className="pill">
-          仿真结束 {simulation.simulation_end} {unit}
-        </span>
-        <span className="pill">
-          仿真总时间 {totalTime} {unit}
-        </span>
-        <span className="pill">种子 {simulation.random_seed}</span>
-        {simulation.runtime_semantic_version && (
-          <span className="pill">Runtime {simulation.runtime_semantic_version}</span>
-        )}
-        <span className="pill">可靠性抽样 {simulation.reliability_sample_count}</span>
-        <span className="pill">事件 {simulation.event_count}</span>
-      </div>
-
-      {simulation.project && (
-        <div className="project-result-summary">
-          <div>
-            <span className="eyebrow">PROJECT</span>
-            <strong>{simulation.project.name}</strong>
-            <p>{simulation.project.description}</p>
-          </div>
-          <div className="project-result-goals">
-            <span>
-              可靠度目标 {formatPercent(simulation.project.reliability_target, 2)}
-            </span>
-            <span>
-              战备完好度目标 {formatPercent(simulation.project.readiness_target, 2)}
-            </span>
-            <span>导弹总数量 {simulation.project.missile_count}</span>
-            <span>
-              仿真单位 {unitLabel(simulation.project.simulation_unit)}
-            </span>
-            <span>
-              仿真总时间 {simulation.project.simulation_total_time ?? "N/A"}{" "}
-              {unitLabel(simulation.project.simulation_unit)}
-            </span>
-          </div>
+      {legacyRuntime && (
+        <p className="help warn-text">
+          该实验使用旧运行语义版本 {runtimeVersion}，不可与当前{" "}
+          {CURRENT_RUNTIME_SEMANTIC_VERSION} 实验直接比较。
+        </p>
+      )}
+      {showManualCards && (
+        <div className="metric-grid">
+          <MetricCard
+            label="装备使用可靠度（实际）"
+            value={formatPercent(manualOverall.overall_reliability, 4)}
+            note={`${manualOverall.ever_failed_entity_count}/${manualOverall.entity_count} 台设备曾经故障`}
+          />
+          <MetricCard
+            label="战备完好度（时间口径）"
+            value={formatPercent(manualOverall.readiness, 4)}
+            note={`可用 ${formatNumber(manualOverall.total_available_time, 2)} / 不可用 ${formatNumber(
+              manualOverall.total_unavailable_time,
+              2,
+            )} ${manualUnit}`}
+            tone={
+              manualOverall.readiness !== null &&
+              manualOverall.readiness >= 0
+                ? "good"
+                : ""
+            }
+          />
         </div>
       )}
-
-      <div className="metric-grid">
-        <MetricCard
-          label="装备使用可靠度（实际）"
-          value={formatPercent(overall.overall_reliability, 4)}
-          note={`${overall.ever_failed_entity_count}/${overall.entity_count} 台设备曾经故障`}
-        />
-        <MetricCard
-          label="战备完好度（时间口径）"
-          value={formatPercent(overall.readiness, 4)}
-          note={`可用 ${formatNumber(overall.total_available_time, 2)} / 不可用 ${formatNumber(
-            overall.total_unavailable_time,
-            2,
-          )} ${unit}`}
-          tone={overall.readiness !== null && overall.readiness >= 0 ? "good" : ""}
-        />
-        <MetricCard
-          label="结束可用性 / 完好率（实际）"
-          value={formatPercent(overall.end_availability, 4)}
-          note={availabilityNote}
-        />
-        <MetricCard
-          label="故障总数（实际）"
-          value={overall.total_failure_count}
-          note="来自本次仿真可靠性抽样"
-        />
-        <MetricCard
-          label="维修总数（实际）"
-          value={overall.total_repair_count}
-          note={`维修完成 ${overall.repair_completed_count}`}
-        />
-        <MetricCard
-          label="完成设备（实际）"
-          value={overall.completed_entity_count}
-          note={`设备总数 ${overall.entity_count}`}
-        />
-        <MetricCard
-          label="未完成设备（实际）"
-          value={overall.unfinished_entity_count}
-          note={`停止 ${overall.stopped_entity_count}`}
-        />
-        <MetricCard
-          label="平均故障次数 / 台"
-          value={formatNumber(overall.mean_failure_count_per_entity, 4)}
-          note="实际仿真统计"
-        />
-        <MetricCard
-          label="平均维修次数 / 台"
-          value={formatNumber(overall.mean_repair_count_per_entity, 4)}
-          note="实际仿真统计"
-        />
-      </div>
-
-      <TargetTable evaluation={evaluation} />
-      <NodeTable nodes={evaluation.nodes} unit={unit} />
-      <TestTable tests={evaluation.tests || []} />
-      <EntityTable entities={evaluation.entities || []} />
-
-      {eventRows.length > 0 && (
-        <details className="result-section">
-          <summary className="section-heading entity-summary">
-            <h3>运行事件摘要</h3>
-            <span className="section-note">
-              {simulation.events.length} 条事件（点击展开）
-            </span>
-          </summary>
-          <div className="event-summary-grid">
-            {eventRows.map(([eventType, count]) => (
-              <div className="event-summary-item" key={eventType}>
-                <span>{eventType}</span>
-                <strong>{count}</strong>
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-
-      {evaluation.warnings.length > 0 && (
-        <div className="result-section">
-          <div className="section-heading">
-            <h3>评价警告</h3>
-            <span className="section-note">{evaluation.warnings.length} 条</span>
-          </div>
-          <ul className="warning-list">
-            {evaluation.warnings.map((warning, index) => (
-              <li key={`${warning.code}-${index}`}>
-                <span className={`pill ${warning.severity === "warning" ? "warn" : ""}`}>
-                  {warning.code}
-                </span>
-                <span>{warning.message}</span>
-              </li>
-            ))}
-          </ul>
+      {showAverageCards && (
+        <div className="metric-grid">
+          <MetricCard
+            label="平均装备使用可靠度"
+            value={formatPercent(averageReliability, 4)}
+            note={`基于已完成 ${optimizationIterations.length} 轮优化结果的平均值`}
+          />
+          <MetricCard
+            label="平均战备完好率"
+            value={formatPercent(averageReadiness, 4)}
+            note={`基于已完成 ${optimizationIterations.length} 轮优化结果的平均值`}
+          />
         </div>
       )}
-
-      {evaluation.limitations.length > 0 && (
-        <div className="result-section">
-          <div className="section-heading">
-            <h3>评价限制</h3>
-          </div>
-          <ul className="limitation-list">
-            {evaluation.limitations.map((item, index) => (
-              <li key={`${item}-${index}`}>{item}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <div className="result-section">
-        <div className="section-heading">
-          <h3>评价解释</h3>
-        </div>
-        <pre className="explanation-text">{explanation}</pre>
-      </div>
+      <OptimizationSummary
+        job={optimizationJob}
+        iterations={optimizationIterations}
+      />
+      <OptimizationIterationTable
+        iterations={optimizationIterations}
+        job={optimizationJob}
+        unit={unit}
+      />
     </div>
   );
 }
@@ -476,6 +705,12 @@ function ExperimentHistory({
   onLoad,
   loadingResultId,
 }) {
+  const runtimeVersions = new Set(
+    (experiments || []).map(
+      (item) => item.runtime_semantic_version || "unknown",
+    ),
+  );
+  const mixedRuntimeVersions = runtimeVersions.size > 1;
   return (
     <div className="result-section experiment-history">
       <div className="section-heading">
@@ -484,6 +719,11 @@ function ExperimentHistory({
           {loading ? "加载中…" : "刷新"}
         </button>
       </div>
+      {mixedRuntimeVersions && (
+        <p className="help warn-text">
+          当前历史中存在不同运行语义版本，指标不可直接横向比较。
+        </p>
+      )}
       {experiments.length === 0 ? (
         <p className="issues-empty">还没有已保存的实验结果。</p>
       ) : (
@@ -500,6 +740,9 @@ function ExperimentHistory({
               <span className="experiment-meta">
                 {item.process_name || item.process_id} · v{item.process_version} ·
                 Reliability r{item.reliability_revision}
+              </span>
+              <span className="experiment-meta">
+                运行语义：{item.runtime_semantic_version || "旧记录未记录"}
               </span>
               <span className="experiment-meta">
                 {new Date(item.created_at).toLocaleString()} · 目标{" "}
@@ -530,9 +773,11 @@ export default function SimulationPanel({
   project,
   projectValidation,
   reliabilityReadiness,
+  reliabilityDraftDirty = false,
   validationState,
   form,
   onFormChange,
+  onProjectChange = null,
   onRun,
   running = false,
   phase = "idle",
@@ -542,16 +787,22 @@ export default function SimulationPanel({
   experimentLoading = false,
   onListExperiments,
   onLoadExperiment,
+  optimizationJob = null,
+  optimizationIterations = [],
+  optimizationCatalog = [],
+  optimizationSelectedIds = [],
+  optimizationLoading = false,
+  optimizationBusy = false,
+  optimizationApplying = false,
+  optimizationError = "",
+  onToggleOptimizationParameter,
+  onStartOptimization,
+  onCancelOptimization,
+  onApplyOptimization,
 }) {
   const unit = unitLabel(project?.simulation_unit || "day");
   const [loadingResultId, setLoadingResultId] = useState(null);
   const [loadError, setLoadError] = useState("");
-  const totalTime = project?.simulation_total_time ?? "";
-  const totalTimeNumber = Number(totalTime);
-  const totalTimeValid =
-    String(totalTime).trim() !== "" &&
-    Number.isFinite(totalTimeNumber) &&
-    totalTimeNumber > 0;
 
   useEffect(() => {
     if (open && onListExperiments) {
@@ -587,27 +838,66 @@ export default function SimulationPanel({
   const canRun =
     Boolean(processId) &&
     !dirty &&
+    !reliabilityDraftDirty &&
     reliabilityStatus === "bound" &&
     projectReady &&
-    totalTimeValid &&
     parametersReady &&
     validationState === "valid" &&
     !running;
 
+  const selectedOptimizationParameters = optimizationCatalog.filter(
+    (parameter) =>
+      optimizationSelectedIds.includes(parameter.parameter_id) &&
+      parameter.optimizable &&
+      parameter.current_value !== null &&
+      parameter.current_value !== undefined,
+  );
+  const maxIterations = Number(form?.max_iterations);
+  const optimizationTargetsFilled =
+    String(project?.reliability_target ?? "").trim() !== "" ||
+    String(project?.readiness_target ?? "").trim() !== "";
+  const optimizationActive = ["pending", "running"].includes(
+    optimizationJob?.status,
+  );
+  const canOptimize =
+    Boolean(processId) &&
+    !dirty &&
+    !reliabilityDraftDirty &&
+    reliabilityStatus === "bound" &&
+    parametersReady &&
+    validationState === "valid" &&
+    selectedOptimizationParameters.length > 0 &&
+    optimizationTargetsFilled &&
+    Number.isInteger(maxIterations) &&
+    maxIterations >= 1 &&
+    !optimizationLoading &&
+    !optimizationBusy &&
+    !optimizationActive;
+  const canApplyOptimization =
+    Boolean(optimizationJob?.best_iteration) &&
+    ["completed", "cancelled", "interrupted"].includes(
+      optimizationJob?.status,
+    ) &&
+    !optimizationApplying;
+  const targetText = (value) =>
+    String(value ?? "").trim() === ""
+      ? "未设置"
+      : formatPercent(Number(value), 2);
+
   const readinessHint = !projectReady
     ? projectValidation?.message ||
-      "请先补全项目名称、描述、目标值、仿真单位、仿真总时间和导弹总数量。"
-    : !totalTimeValid
-      ? `请填写大于 0 的仿真总时间（单位：${unit}）。`
-      : validationState !== "valid"
-        ? "流程结构校验未通过，请先修正底部校验问题。"
+      "请先补全项目名称、描述、目标值、仿真单位和导弹总数量。"
+    : validationState !== "valid"
+      ? "流程结构校验未通过，请先修正底部校验问题。"
         : !parametersReady
-          ? "仿真参数未就绪，请根据下方提示补齐阶段故障率、检测率或持续时间。"
+          ? "仿真参数未就绪，请根据下方提示补齐阶段故障率、检测率、维修/阶段活动持续时间或阶段总时长。"
           : !processId
             ? "请先保存 Process IR 并配置 Reliability IR。"
             : dirty
-              ? "流程有未保存修改。请先保存流程，再运行仿真评估。"
-              : reliabilityStatus === "loading"
+              ? "流程有未保存修改。请先保存流程，再运行仿真或优化。"
+              : reliabilityDraftDirty
+                ? "可靠性参数草稿尚未保存。请先点击“保存新版本”，再运行仿真或优化。"
+                : reliabilityStatus === "loading"
                 ? "正在加载当前版本的可靠性配置…"
                 : reliabilityStatus !== "bound"
                   ? "当前 Process IR 版本没有绑定的 Reliability IR，请先保存可靠性配置。"
@@ -636,42 +926,39 @@ export default function SimulationPanel({
       <div className="simulation-controls">
         <div className="simulation-time-readout">
           <div>
-            <span className="eyebrow">SIMULATION TIME</span>
-            <strong>
-              仿真总时间 {totalTimeValid ? totalTime : "未填写"} {unit}
-            </strong>
+            <span className="eyebrow">OPTIMIZATION ITERATIONS</span>
+            <div className="field">
+              <label htmlFor="sim-max-iterations">优化执行轮数</label>
+              <input
+                id="sim-max-iterations"
+                type="number"
+                min="1"
+                step="1"
+                value={form?.max_iterations ?? "20"}
+                onChange={(event) =>
+                  updateField("max_iterations", event.target.value)
+                }
+                placeholder="例如 20"
+              />
+            </div>
             <p>
-              来自“项目基本信息与仿真目标”。按当前仿真单位直接计时，
-              不做固定天数换算。
+              每轮只运行一次完整仿真；仿真总时长由后端自动时间规划计算并冻结。
             </p>
           </div>
-          <span className={`pill ${totalTimeValid ? "good" : "warn"}`}>
-            {totalTimeValid ? "总时间已配置" : "总时间待填写"}
+          <span
+            className={`pill ${
+              Number.isInteger(maxIterations) && maxIterations >= 1
+                ? "good"
+                : "warn"
+            }`}
+          >
+            {Number.isInteger(maxIterations) && maxIterations >= 1
+              ? "轮数已配置"
+              : "轮数待填写"}
           </span>
         </div>
 
         <div className="field-row">
-          <div className="field">
-            <label htmlFor="sim-start">仿真开始时间（{unit}）</label>
-            <input
-              id="sim-start"
-              type="number"
-              min="0"
-              step="0.1"
-              value={form?.simulation_start ?? "0"}
-              onChange={(event) =>
-                updateField("simulation_start", event.target.value)
-              }
-            />
-          </div>
-          <div className="field">
-            <label>导弹总数量（来自项目参数）</label>
-            <input
-              value={project?.missile_count ?? ""}
-              readOnly
-              placeholder="请在项目参数区填写"
-            />
-          </div>
           <div className="field">
             <label htmlFor="sim-seed">随机种子</label>
             <input
@@ -687,61 +974,136 @@ export default function SimulationPanel({
           </div>
         </div>
 
-        <div className="field-row">
-          <div className="field">
-            <label htmlFor="sim-policy">故障处理策略</label>
-            <select
-              id="sim-policy"
-              value={form?.failure_policy ?? "require_failure_exit"}
-              onChange={(event) =>
-                updateField("failure_policy", event.target.value)
-              }
-            >
-              {FAILURE_POLICIES.map((policy) => (
-                <option key={policy.value} value={policy.value}>
-                  {policy.label}
-                </option>
-              ))}
-            </select>
+        <div className="result-section">
+          <div className="section-heading">
+            <h3>自动优化参数</h3>
+            <span className="section-note">
+              目标：可靠度 {targetText(project?.reliability_target)} · 完好率{" "}
+              {targetText(project?.readiness_target)}
+            </span>
           </div>
-
-          <div className="field">
-            <label htmlFor="sim-sampling">故障抽样方式</label>
-            <select
-              id="sim-sampling"
-              value={form?.failure_sampling ?? "time_to_failure"}
-              onChange={(event) =>
-                updateField("failure_sampling", event.target.value)
-              }
+          {optimizationLoading ? (
+            <p className="issues-empty">正在读取可优化参数…</p>
+          ) : optimizationCatalog.length === 0 ? (
+            <p className="issues-empty">
+              当前流程没有可优化参数，请先配置阶段 λ、Weibull β/η、检测 Ft
+              或维修时长。
+            </p>
+          ) : (
+            <div className="table-scroll">
+              <table className="result-table">
+                <thead>
+                  <tr>
+                    <th>选择</th>
+                    <th>节点</th>
+                    <th>参数</th>
+                    <th>当前初始值</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {optimizationCatalog.map((parameter) => (
+                    <tr key={parameter.parameter_id}>
+                      <td>
+                        <input
+                          type="checkbox"
+                          checked={optimizationSelectedIds.includes(
+                            parameter.parameter_id,
+                          )}
+                          onChange={() =>
+                            onToggleOptimizationParameter?.(
+                              parameter.parameter_id,
+                            )
+                          }
+                          disabled={!parameter.optimizable}
+                        />
+                      </td>
+                      <td>
+                        <strong>{parameter.node_name}</strong>
+                        <div className="table-subtext">
+                          {parameter.node_id}
+                        </div>
+                      </td>
+                      <td>
+                        {PARAMETER_TYPE_LABELS[parameter.parameter_type] ||
+                          parameter.parameter_type}
+                        {parameterUnitLabel(parameter)
+                          ? `（${parameterUnitLabel(parameter)}）`
+                          : ""}
+                      </td>
+                      <td>
+                        {parameter.current_value === null ||
+                        parameter.current_value === undefined
+                          ? "未配置"
+                          : formatNumber(parameter.current_value, 6)}
+                        {!parameter.optimizable && parameter.reason && (
+                          <div className="table-subtext">
+                            {parameter.reason}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="help">
+            参数初始值来自对应流程块；只优化已勾选且已配置的参数。贮存和
+            值班子流程总时长固定，不参与优化。目标请在项目参数区设置。
+          </p>
+          {optimizationError && (
+            <div className="form-error simulation-error">
+              {optimizationError}
+            </div>
+          )}
+          <div className="inspector-actions">
+            <button
+              type="button"
+              className="button primary"
+              onClick={onStartOptimization}
+              disabled={!canOptimize}
             >
-              {FAILURE_SAMPLING_MODES.map((mode) => (
-                <option key={mode.value} value={mode.value}>
-                  {mode.label}
-                </option>
-              ))}
-            </select>
+              {optimizationBusy
+                ? "正在启动…"
+                : optimizationActive
+                  ? "仿真运行中…"
+                  : "运行仿真"}
+            </button>
+            {optimizationActive && (
+              <button
+                type="button"
+                className="button compact"
+                onClick={onCancelOptimization}
+              >
+                取消优化
+              </button>
+            )}
+            {canApplyOptimization && (
+              <button
+                type="button"
+                className="button compact"
+                onClick={onApplyOptimization}
+                disabled={optimizationApplying}
+              >
+                {optimizationApplying ? "应用中…" : "应用最佳参数"}
+              </button>
+            )}
           </div>
+          {optimizationJob && (
+            <p className="help">
+              优化任务：{optimizationJob.status} · 当前第{" "}
+              {optimizationJob.current_iteration} /{" "}
+              {optimizationJob.max_iterations} 轮 · 已完成{" "}
+              {optimizationJob.completed_iterations} 轮
+            </p>
+          )}
+          <TimePlanSummary job={optimizationJob} unit={unit} />
         </div>
 
-        <div className="project-target-readout">
-          <div>
-            <span className="eyebrow">EVALUATION TARGETS</span>
-            <strong>目标值来自项目参数区</strong>
-          </div>
-          <span>
-            装备使用可靠度目标{" "}
-            {formatPercent(project?.reliability_target, 2)}
-          </span>
-          <span>
-            战备完好度目标 {formatPercent(project?.readiness_target, 2)}
-          </span>
-          <span>
-            故障率单位 次/{lambdaUnitLabel(project?.simulation_unit || "day")}
-          </span>
-        </div>
-
-        <p className={`help simulation-hint ${canRun ? "" : "warn-text"}`}>
-          {readinessHint}
+        <p className={`help simulation-hint ${canOptimize ? "" : "warn-text"}`}>
+          {canOptimize
+            ? "点击“运行仿真”将启动自动参数优化；每轮只运行一次完整仿真。"
+            : "请选择至少一个可优化参数、设置至少一个目标，并填写有效的优化执行轮数。"}
         </p>
         {!parametersReady && reliabilityReadiness?.issues?.length > 0 && (
           <ul className="readiness-issues">
@@ -756,38 +1118,19 @@ export default function SimulationPanel({
           </div>
         )}
 
-        <div className="inspector-actions">
-          <button
-            type="button"
-            className="button primary simulation-run-button"
-            onClick={onRun}
-            disabled={!canRun || running}
-          >
-            {running
-              ? phase === "preparing"
-                ? "准备中…"
-                : "仿真运行中…"
-              : "运行仿真"}
-          </button>
-        </div>
       </div>
 
-      <ExperimentHistory
-        experiments={experiments}
-        loading={experimentLoading}
-        onRefresh={onListExperiments}
-        onLoad={loadResult}
-        loadingResultId={loadingResultId}
-      />
-
-      {!result ? (
+      {!result && optimizationIterations.length === 0 && !optimizationJob ? (
         <div className="simulation-empty">
-          <p>
-            运行后，这里会显示整体指标、目标达成、节点指标、警告和评价解释。
-          </p>
+          <p>运行后，这里会显示两项核心指标和详细数据表格区域。</p>
         </div>
       ) : (
-        <ResultView result={result} />
+        <ResultView
+          result={result}
+          optimizationIterations={optimizationIterations}
+          optimizationJob={optimizationJob}
+          unit={unit}
+        />
       )}
     </section>
   );

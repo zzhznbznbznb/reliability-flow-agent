@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 from pathlib import Path
@@ -40,8 +40,22 @@ def client(tmp_path) -> TestClient:
         yield test_client
 
 
+def _ensure_stage_total_durations(nodes: list[dict]) -> None:
+    for node in nodes:
+        subflow = node.get("subflow")
+        if subflow is None:
+            continue
+        if node.get("type") == "subprocess" and subflow.get("total_duration") is None:
+            node_id = str(node.get("id", "")).lower()
+            subflow["total_duration"] = (
+                100 if "storage" in node_id else 10000
+            )
+        _ensure_stage_total_durations(subflow.get("nodes", []))
+
+
 def test_nested_process_save_reload_simulate_and_experiment(client: TestClient) -> None:
     spec = json.loads(CASE_PATH.read_text(encoding="utf-8"))
+    _ensure_stage_total_durations(spec["nodes"])
     created = client.post("/api/processes", json=spec)
     assert created.status_code == 201, created.text
     process = created.json()["process"]
@@ -127,8 +141,10 @@ def test_nested_process_save_reload_simulate_and_experiment(client: TestClient) 
     )
     assert simulation.status_code == 200, simulation.text
     simulation_body = simulation.json()
-    assert simulation_body["runtime_semantic_version"] == "stepwise-detection/1.0"
-    assert simulation_body["entities"][0]["completed"] is True
+    assert simulation_body["runtime_semantic_version"] == "stepwise-cumulative/2.0"
+    entity = simulation_body["entities"][0]
+    assert entity["completed"] is False
+    assert "n_duty" in entity["scope_path"]
     assert any(
         sample["node_id"] == "n_storage"
         and sample["scope_path"] == ["n_storage"]
@@ -163,3 +179,4 @@ def test_nested_process_save_reload_simulate_and_experiment(client: TestClient) 
     )
     assert record.status_code == 200
     assert record.json()["experiment"]["simulation"]["process_version"] == 1
+

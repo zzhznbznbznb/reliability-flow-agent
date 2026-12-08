@@ -9,38 +9,27 @@ const QUICK_COMMANDS = [
 const PLACEHOLDER =
   "直接用自然语言描述业务需求，例如：装备完成任务后进行检查，如果正常则结束，如果发现故障则进入维修，维修完成后重新执行任务。";
 
-const FLOW_REQUIREMENT_TEMPLATE = `请按下面结构描述流程；不知道的写“未确定”，不要猜。没有判断、循环或子流程时写“无”。
+const FLOW_REQUIREMENT_TEMPLATE = `请根据以下结构化需求建模业务流程。
 
-1. 流程目标：
-2. 开始：
-3. 主要步骤（按顺序）：
-   - 步骤名称：
-   - 前一步：
-   - 下一步：
-4. 判断分支（如有）：
-   - 判断名称：
-   - 判断依据（正常/异常如何区分）：
-   - 正常分支去向：
-   - 异常/故障分支去向：
-   - 默认分支去向：
-   - 维修后返回哪个步骤：
-5. 循环（如有）：
-   - 从哪个步骤回到哪个步骤：
-   - 继续循环的条件：
-   - 退出循环的条件：
-6. 子流程（如有）：
-   - 子流程名称：
-   - 属于父流程哪个步骤：
-   - 子流程内部步骤：
-   - 子流程内部判断与分支：
-   - 正常出口及返回父流程的位置：
-   - 异常/故障出口及返回父流程的位置：
-7. 结束：
-   - 结束节点及其业务含义：
-8. 未确定信息：
-   - 未确定的持续时间、判断依据、分支去向等：
+1. 流程块：
+- 主流程：开始、贮存、运输、装舰、值班、结束。
+- 贮存子流程：贮存活动、测试、故障判断、维修。
+- 运输流程：运输活动、测试、故障判断、维修。
+- 装舰流程：装舰、测试、故障判断、下舰、维修。
+- 值班子流程：值班活动、测试、故障判断、维修。
 
-不要自行填写故障率、检测率或概率；未提供的参数由系统提示补充。`;
+2. 流程关系：
+- 主流程：开始 → 贮存 → 运输 → 装舰 → 值班 → 结束。
+- 贮存：活动 → 测试 → 故障判断；发现故障 → 维修 → 活动；未发现故障 → 活动；达到子流程总时长后退出。
+- 运输：活动 → 测试 → 故障判断；发现故障 → 维修 → 测试；未发现故障 → 退出运输，进入装舰。
+- 装舰：装舰 → 测试 → 故障判断；发现故障 → 下舰 → 维修 → 测试；未发现故障 → 值班。
+- 值班：活动 → 测试 → 故障判断；发现故障 → 维修 → 活动；未发现故障 → 活动；达到子流程总时长后退出。
+
+3. 建模约束：
+- 仅贮存和值班采用嵌套子流程，运输和装舰采用普通任务节点。
+- 故障率配置在贮存和值班阶段，检测率配置在测试节点，维修时间配置在维修节点，参数由用户后续填写。
+- 所有维修完成后清零累计故障暴露时间。
+- 装舰维修后暂定直接返回测试，是否重新装舰待确认。`;
 
 const TOOL_LABELS = {
   get_project_capabilities: "读取项目能力",
@@ -82,6 +71,19 @@ function isStructureValid(validation) {
     return validation.structure_valid;
   }
   return validation.valid === true;
+}
+
+function isCoverageComplete(validation, coverage) {
+  const value = coverage || validation?.coverage;
+  if (!value) return true;
+  return value.covered !== false;
+}
+
+function canApplyProposal(validation, coverage, applied) {
+  if (applied) return false;
+  if (!isStructureValid(validation)) return false;
+  if (validation?.valid === false) return false;
+  return isCoverageComplete(validation, coverage);
 }
 
 function ValidationLine({ validation }) {
@@ -193,8 +195,16 @@ function ProcessProposal({ message, onApply }) {
   const edges = Array.isArray(spec.edges) ? spec.edges : [];
   const issues = validationIssues(message.validation);
   const coverage = message.coverage || message.validation?.coverage;
-  const canApply = isStructureValid(message.validation) && !message.applied;
   const structureValid = isStructureValid(message.validation);
+  const coverageComplete = isCoverageComplete(
+    message.validation,
+    coverage,
+  );
+  const canApply = canApplyProposal(
+    message.validation,
+    coverage,
+    message.applied,
+  );
   return (
     <div className="agent-proposal">
       <div className="agent-proposal-head">
@@ -202,11 +212,15 @@ function ProcessProposal({ message, onApply }) {
           <span className="eyebrow">PROCESS IR PROPOSAL</span>
           <strong>{spec.name || "未命名流程"}</strong>
         </div>
-        <span className={`pill ${structureValid ? "good" : "bad"}`}>
+        <span
+          className={`pill ${structureValid && coverageComplete ? "good" : "bad"}`}
+        >
           {structureValid
-            ? message.validation?.config_pending
-              ? "结构合法·待配置"
-              : "可应用"
+            ? coverageComplete
+              ? message.validation?.config_pending
+                ? "结构合法·待配置"
+                : "可应用"
+              : "需求覆盖不完整"
             : "需修正"}
         </span>
       </div>
@@ -236,7 +250,7 @@ function ProcessProposal({ message, onApply }) {
           {message.applied ? "已应用到画布" : "应用为画布草稿"}
         </button>
         <span className="agent-proposal-hint">
-          不会自动保存；应用后请检查并手动保存。
+          应用后自动保存 Process IR；可靠性参数仍需点击“保存新版本”。
         </span>
       </div>
     </div>
@@ -269,7 +283,11 @@ function ReliabilityProposal({ message, onApply, onSave, busy }) {
             <span>{node.node_id}</span>
             <span>{node.participates ? "参与" : "不参与"}</span>
             <span>
-              {node.participates ? `λ=${node.lambda ?? "缺少"}` : "—"}
+              {!node.participates
+                ? "—"
+                : node.distribution === "weibull"
+                  ? `Weibull β=${node.beta ?? "缺少"} η=${node.eta ?? "缺少"}`
+                  : `指数 λ=${node.lambda ?? "缺少"}`}
             </span>
           </div>
         ))}
@@ -369,14 +387,13 @@ export default function AgentPanel({
   };
 
   const insertTemplate = () => {
-    if (input.trim()) {
-      const replace = window.confirm(
-        "输入框已有内容，是否用流程需求模板替换？",
-      );
-      if (!replace) return;
-    }
     setInput(FLOW_REQUIREMENT_TEMPLATE);
-    window.requestAnimationFrame(() => textareaRef.current?.focus());
+    window.requestAnimationFrame(() => {
+      const element = textareaRef.current;
+      if (!element) return;
+      element.focus();
+      element.setSelectionRange(element.value.length, element.value.length);
+    });
   };
 
   const statusText = STATUS_LABELS[agentStatus] || agentStatus || "未连接";
@@ -500,7 +517,7 @@ export default function AgentPanel({
           ref={textareaRef}
           value={input}
           placeholder={PLACEHOLDER}
-          rows={3}
+          rows={4}
           onChange={(event) => setInput(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
@@ -535,42 +552,6 @@ export default function AgentPanel({
         </div>
       </div>
 
-      <details className="process-library" open>
-        <summary>
-          <span>流程库</span>
-          <span className="library-count">{processes.length}</span>
-        </summary>
-        <div className="library-actions">
-          <button type="button" className="button compact" onClick={onNewProcess}>
-            新建流程
-          </button>
-          <button type="button" className="button compact" onClick={onImport}>
-            导入 JSON
-          </button>
-        </div>
-        <div className="process-list">
-          {processes.length === 0 && (
-            <p className="empty-library">还没有已保存流程。</p>
-          )}
-          {processes.map((process) => (
-            <button
-              type="button"
-              key={process.process_id}
-              className={`process-item ${
-                process.process_id === activeProcessId ? "active" : ""
-              }`}
-              onClick={() => onOpenProcess(process.process_id)}
-            >
-              <span className="process-name">{process.name}</span>
-              <span className="process-meta">
-                v{process.latest_version} · {process.node_count} 节点 ·{" "}
-                {process.edge_count} 连接
-              </span>
-              <span className="process-id">{process.process_id}</span>
-            </button>
-          ))}
-        </div>
-      </details>
     </aside>
   );
 }

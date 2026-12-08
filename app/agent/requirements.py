@@ -29,6 +29,8 @@ class RequirementStep(StrictModel):
     parent_id: str | None = Field(default=None, pattern=ID_PATTERN)
     description: str = Field(default="", max_length=2000)
     duration: float | None = Field(default=None, ge=0)
+    total_duration: float | None = Field(default=None, gt=0)
+    repair_return_mode: Literal["retest", "return_to_stage"] | None = None
 
 
 class RequirementBranch(StrictModel):
@@ -209,6 +211,50 @@ def validate_requirement_analysis(
     for step in analysis.steps:
         children_by_parent.setdefault(step.parent_id, []).append(step)
 
+    def _is_test_step(step: RequirementStep) -> bool:
+        text = (step.name or "").strip()
+        if "场" in text:
+            return False
+        return "检测" in text or text.endswith("测试")
+
+    def _is_repair_step(step: RequirementStep) -> bool:
+        text = f"{step.id} {step.name}".lower()
+        return "repair" in text or "维修" in text
+
+    def _is_stage_subprocess_step(step: RequirementStep) -> bool:
+        if step.kind != "subprocess":
+            return False
+        name = step.name or ""
+        step_id = (step.id or "").lower()
+        return (
+            "贮存" in name
+            or "值班" in name
+            or "storage" in step_id
+            or "duty" in step_id
+        )
+
+    def _inside_stage(step: RequirementStep) -> bool:
+        parent_id = step.parent_id
+        seen: set[str] = set()
+        while parent_id is not None and parent_id not in seen:
+            seen.add(parent_id)
+            parent = step_map.get(parent_id)
+            if parent is None:
+                return False
+            if _is_stage_subprocess_step(parent):
+                return True
+            parent_id = parent.parent_id
+        return False
+
+    def _task_time_kind(step: RequirementStep) -> str:
+        if _is_test_step(step):
+            return "test"
+        if _is_repair_step(step):
+            return "repair"
+        if _inside_stage(step):
+            return "stage_activity"
+        return "ordinary_task"
+
     def error(
         code: str,
         message: str,
@@ -303,16 +349,43 @@ def validate_requirement_analysis(
                         ),
                         step_id=step.id,
                     )
-
-            if step.kind == "task" and step.duration is None:
-                warning(
-                    "requirement_task_missing_duration",
+            if step.kind != "subprocess" and step.total_duration is not None:
+                error(
+                    "requirement_total_duration_not_subprocess",
                     (
-                        f"task 节点 {step.id}（{step.name}）尚未配置 duration，"
-                        "结构建模阶段允许留空，仿真前必须补充"
+                        f"节点 {step.id}（{step.name}）不是 subprocess，"
+                        "不能设置 total_duration；子流程总时长只能属于 "
+                        "subprocess"
                     ),
                     step_id=step.id,
                 )
+            if step.kind != "subprocess" and step.repair_return_mode is not None:
+                error(
+                    "requirement_repair_return_not_subprocess",
+                    (
+                        f"节点 {step.id}（{step.name}）不是 subprocess，"
+                        "不能设置 repair_return_mode；维修返回方式属于所属"
+                        "子流程"
+                    ),
+                    step_id=step.id,
+                )
+
+            if step.kind == "task" and step.duration is None:
+                task_kind = _task_time_kind(step)
+                if task_kind in {"repair", "stage_activity"}:
+                    label = (
+                        "维修节点"
+                        if task_kind == "repair"
+                        else "阶段内部活动"
+                    )
+                    warning(
+                        "requirement_task_missing_duration",
+                        (
+                            f"{label} {step.id}（{step.name}）尚未配置 "
+                            "duration，结构建模阶段允许留空，仿真前必须补充"
+                        ),
+                        step_id=step.id,
+                    )
 
             if step.kind == "start":
                 if incoming[step.id]:
@@ -392,6 +465,19 @@ def validate_requirement_analysis(
                     error(
                         "requirement_task_ambiguous_branching",
                         f"task 节点 {step.id} 的分支组合不明确",
+                        step_id=step.id,
+                    )
+                if (
+                    ("维修" in step.name or "repair" in step.id.lower())
+                    and not branches
+                ):
+                    error(
+                        "requirement_repair_return_missing",
+                        (
+                            f"维修任务 {step.id}（{step.name}）没有说明维修"
+                            "完成后的去向；请向用户确认是重新检测，还是返回"
+                            "原阶段活动"
+                        ),
                         step_id=step.id,
                     )
 
@@ -639,6 +725,55 @@ def evaluate_requirement_coverage(
                         )
                     )
                 else:
+                    actual_total = node.subflow.total_duration
+                    if step.total_duration is not None:
+                        if actual_total is None:
+                            issues.append(
+                                CoverageIssue(
+                                    severity="error",
+                                    code="requirement_subflow_total_duration_missing",
+                                    message=(
+                                        f"子流程 {step.id}（{step.name}）要求"
+                                        f" total_duration={step.total_duration}，"
+                                        "但对应 subflow.total_duration 为空"
+                                    ),
+                                    step_id=step.id,
+                                    node_id=node.id,
+                                )
+                            )
+                        elif not math.isclose(
+                            float(step.total_duration),
+                            float(actual_total),
+                            abs_tol=1e-9,
+                        ):
+                            issues.append(
+                                CoverageIssue(
+                                    severity="error",
+                                    code="requirement_subflow_total_duration_mismatch",
+                                    message=(
+                                        f"子流程 {step.id}（{step.name}）的"
+                                        f" total_duration 应为 "
+                                        f"{step.total_duration}，实际为 "
+                                        f"{actual_total}"
+                                    ),
+                                    step_id=step.id,
+                                    node_id=node.id,
+                                )
+                            )
+                    elif actual_total is not None:
+                        issues.append(
+                            CoverageIssue(
+                                severity="warning",
+                                code="requirement_subflow_total_duration_not_analyzed",
+                                message=(
+                                    f"子流程 {step.id}（{step.name}）在 Process IR "
+                                    f"中设置了 total_duration={actual_total}，"
+                                    "但需求分析没有记录该值"
+                                ),
+                                step_id=step.id,
+                                node_id=node.id,
+                            )
+                        )
                     scope_by_parent[step.id] = node.subflow
                     map_scope(step.id, node.subflow)
 

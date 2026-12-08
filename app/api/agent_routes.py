@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
+from app.agent.process_candidate import apply_coverage, validate_candidate
 from app.agent.requirements import (
     RequirementAnalysis,
     validate_requirement_analysis,
@@ -37,6 +38,11 @@ class SimulationResultRequest(StrictModel):
     result_id: str = Field(min_length=1, max_length=64)
 
 
+class ProcessProposalValidationRequest(StrictModel):
+    spec: Any
+    analysis: dict[str, Any] | None = None
+
+
 @router.post("/requirements/analyze")
 def analyze_requirements(
     analysis: RequirementAnalysis,
@@ -52,6 +58,72 @@ def analyze_requirements(
         "ambiguity_count": len(analysis.ambiguities),
         "blocking_count": len(analysis.blocking_ambiguities),
     }
+
+
+@router.post("/processes/validate")
+def validate_process_proposal(
+    body: ProcessProposalValidationRequest,
+) -> dict[str, Any]:
+    """Validate a Process IR proposal and return requirement coverage.
+
+    The extension uses this endpoint instead of the public process validation
+    endpoint so the Agent sees missing steps/branches and total_duration
+    mismatches, not only structural errors.
+    """
+
+    validation, parsed = validate_candidate(body.spec)
+    analysis = None
+    analysis_result = None
+    if body.analysis is not None:
+        try:
+            analysis = RequirementAnalysis.model_validate(body.analysis)
+        except Exception as error:
+            issues = list(validation.get("issues") or [])
+            issues.append(
+                {
+                    "severity": "error",
+                    "code": "requirement_analysis_invalid",
+                    "message": f"需求分析结构不合法: {error}",
+                    "node_id": None,
+                    "edge_id": None,
+                    "field": "requirement_analysis",
+                }
+            )
+            validation = dict(validation)
+            validation["issues"] = issues
+            validation["valid"] = False
+            validation["coverage"] = None
+        else:
+            analysis_result = validate_requirement_analysis(analysis)
+            if not analysis_result.valid:
+                issues = list(validation.get("issues") or [])
+                issues.extend(
+                    {
+                        "severity": issue.severity,
+                        "code": issue.code,
+                        "message": issue.message,
+                        "node_id": None,
+                        "edge_id": None,
+                        "step_id": issue.step_id,
+                        "branch_id": issue.branch_id,
+                        "field": "requirement_analysis",
+                    }
+                    for issue in analysis_result.issues
+                )
+                validation = dict(validation)
+                validation["issues"] = issues
+                validation["valid"] = False
+                validation["coverage"] = None
+            else:
+                validation, _coverage = apply_coverage(
+                    validation, analysis, parsed
+                )
+
+    payload = dict(validation)
+    payload["analysis_valid"] = (
+        analysis_result.valid if analysis_result is not None else None
+    )
+    return payload
 
 
 def _simulation_event_summary(record) -> dict[str, Any]:

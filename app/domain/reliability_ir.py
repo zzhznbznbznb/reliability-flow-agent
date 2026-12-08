@@ -4,22 +4,33 @@ Reliability IR is stored and validated independently from Process IR. It only
 describes node-level reliability configuration and is bound to an exact Process
 IR version through process_id, process_version and process_hash.
 
-The supported failure model is the exponential distribution:
+The supported failure models are exponential and two-parameter Weibull:
 
-    R(t) = exp(-lambda * t)
+    exponential cumulative failure probability: P_fail(t) = 1 - exp(-lambda * t)
+    weibull cumulative failure probability:     P_fail(t) = 1 - exp(-(t / eta) ** beta)
 
-``lambda`` is expressed in the simulation time unit (hour/day/month/year). The
-time axis of the runtime is expressed in the same unit for every node. The user
-configures lambda only; R is derived, never stored.
+The stage runtime samples once per configured reliability step using the
+current shared cumulative exposure ``t``. It does not replace this rule with a
+constant conditional-hazard formula.
+
+``lambda`` and ``eta`` are expressed in the simulation time unit
+(hour/day/month/year) through ``lambda_unit`` and ``eta_unit`` respectively.
+The time axis of the runtime is expressed in the same unit for every node. The
+user configures the active distribution parameters only; R is derived, never
+stored.
 
 A reliability configuration can describe three kinds of modules:
 
 * ``activity``: legacy/ordinary task configuration. New models do not put a
-  failure rate on ordinary tasks; they only carry their duration in Process IR.
+  failure rate on ordinary tasks. Ordinary tasks are zero-duration when their
+  Process IR ``duration`` is empty; repair nodes and stage activities still
+  carry their required durations in Process IR.
 * ``stage``: a nested subprocess that represents a storage or duty stage. The
-  configured lambda is sampled on the stage's operating task.
+  configured exponential or Weibull parameters are sampled on the stage's
+  operating task. A stage must carry ``subflow.total_duration``.
 * ``test``: a test/detection module. It carries a detection rate ``Ft`` and an
-  optional test time. It never carries lambda.
+  optional test time. A test without ``test_time`` is zero-duration. It never
+  carries lambda or Weibull parameters.
 """
 
 from __future__ import annotations
@@ -41,7 +52,7 @@ RELIABILITY_SCHEMA_VERSION = "reliability-ir/1.1"
 RELIABILITY_ID_PATTERN = r"^rel_[a-f0-9]{12}$"
 LAMBDA_UNIT = "per_day"
 
-Distribution = Literal["exponential"]
+Distribution = Literal["exponential", "weibull"]
 LambdaUnit = Literal["per_hour", "per_day", "per_month", "per_year"]
 ModuleType = Literal["activity", "stage", "test"]
 
@@ -92,6 +103,17 @@ class ReliabilityNodeConfig(StrictModel):
         ),
     )
     lambda_unit: LambdaUnit = LAMBDA_UNIT
+    beta: float | None = Field(
+        default=None,
+        gt=0,
+        description="Weibull shape parameter (dimensionless).",
+    )
+    eta: float | None = Field(
+        default=None,
+        gt=0,
+        description="Weibull scale parameter / characteristic life.",
+    )
+    eta_unit: LambdaUnit | None = Field(default=None)
     detection_rate: float | None = Field(default=None, ge=0, le=1)
     test_time: float | None = Field(default=None, gt=0)
     stage_task_id: str | None = Field(default=None, pattern=ID_PATTERN)
@@ -108,6 +130,20 @@ class ReliabilityNodeConfig(StrictModel):
             raise ValueError("lambda 必须是有限数字")
         if numeric < 0:
             raise ValueError("lambda 必须大于或等于 0")
+        return numeric
+
+    @field_validator("beta", "eta", mode="before")
+    @classmethod
+    def _validate_weibull_parameter(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("Weibull 参数必须是数字")
+        numeric = float(value)
+        if not math.isfinite(numeric):
+            raise ValueError("Weibull 参数必须是有限数字")
+        if numeric <= 0:
+            raise ValueError("Weibull 参数必须大于 0")
         return numeric
 
     @field_validator("detection_rate", mode="before")
@@ -139,15 +175,35 @@ class ReliabilityNodeConfig(StrictModel):
         return numeric
 
     @model_validator(mode="after")
-    def _require_lambda_when_participating(self) -> "ReliabilityNodeConfig":
+    def _validate_distribution_parameters(self) -> "ReliabilityNodeConfig":
         if self.module_type == "test":
+            if self.distribution != "exponential":
+                raise ValueError("测试模块只支持指数检测配置")
             if self.lambda_per_day is not None:
                 raise ValueError("测试模块不能配置故障率 lambda")
             if self.detection_rate is None:
                 raise ValueError("测试模块必须配置故障检测率 Ft")
             if self.participates:
-                raise ValueError("测试模块不参与独立的指数故障抽样")
+                raise ValueError("测试模块不参与独立故障抽样")
             return self
+
+        if self.distribution == "weibull":
+            if self.module_type != "stage":
+                raise ValueError("Weibull 分布目前只支持阶段模块")
+            if self.lambda_per_day is not None:
+                raise ValueError("Weibull 阶段不能同时配置 lambda")
+            if self.beta is None or self.eta is None:
+                raise ValueError("Weibull 阶段必须配置 beta 和 eta")
+            if self.eta_unit is None:
+                raise ValueError("Weibull 阶段必须配置 eta_unit")
+            if not self.participates:
+                raise ValueError("阶段模块必须参与故障抽样")
+            return self
+
+        if self.beta is not None or self.eta is not None:
+            raise ValueError("指数分布节点不能配置 Weibull 参数")
+        if self.eta_unit is not None:
+            raise ValueError("指数分布节点不能配置 eta_unit")
         if self.module_type == "stage" and not self.participates:
             raise ValueError("阶段模块必须参与指数故障抽样")
         if self.participates and self.lambda_per_day is None:

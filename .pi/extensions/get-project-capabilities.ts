@@ -166,7 +166,7 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
     name: "get_project_capabilities",
     label: "Get Project Capabilities",
     description:
-      "Read the running reliability-flow-agent FastAPI OpenAPI document and report only its discovered Process IR, Reliability IR, Runtime, and Evaluation API operations and schemas.",
+      "Read the running reliability-flow-agent FastAPI OpenAPI document plus the backend-owned Runtime contract: Process IR versions, subprocess/total_duration semantics, legal condition fields and unsupported fields, stage lifecycle, repair-return behavior, and Reliability IR binding rules.",
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, signal) {
       const openApiUrl = `${apiBaseUrl()}/openapi.json`;
@@ -188,7 +188,7 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
       const document = payload as OpenApiDocument;
       const endpoints = Object.entries(document.paths || {}).flatMap(
         ([path, pathItem]) =>
-          path.startsWith("/api/processes")
+          path.startsWith("/api/")
             ? Object.entries(pathItem)
                 .filter(([method]) => HTTP_METHODS.has(method.toLowerCase()))
                 .map(([method, operation]) =>
@@ -198,7 +198,7 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
       );
       const taggedEndpoints = Object.entries(document.paths || {}).flatMap(
         ([path, pathItem]) =>
-          path.startsWith("/api/processes")
+          path.startsWith("/api/")
             ? Object.entries(pathItem)
                 .filter(([method]) => HTTP_METHODS.has(method.toLowerCase()))
                 .flatMap(([method, operation]) =>
@@ -240,12 +240,40 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
           }),
       );
 
+      const contractUrl = `${apiBaseUrl()}/api/schemas/runtime-contract`;
+      let runtimeContract: unknown = null;
+      let contractError: unknown = null;
+      try {
+        const contractResult = await requestJson(
+          contractUrl,
+          { method: "GET" },
+          signal,
+        );
+        if (contractResult.response.ok) {
+          runtimeContract = contractResult.payload;
+        } else {
+          contractError = {
+            http_status: contractResult.response.status,
+            status_text: contractResult.response.statusText,
+            response: contractResult.payload,
+          };
+        }
+      } catch (error) {
+        contractError =
+          error instanceof ApiRequestFailure
+            ? { kind: error.kind, message: error.message }
+            : String(error);
+      }
+
       const result = {
         source: openApiUrl,
         openapi_version: document.openapi || null,
         service: document.info || {},
         categories,
         schemas,
+        runtime_contract_url: contractUrl,
+        runtime_contract: runtimeContract,
+        runtime_contract_error: contractError,
       };
 
       return {
@@ -264,13 +292,17 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
       "For long multi-step requests, call analyze_requirements first and then generate Process IR from the exact step and branch ids.",
     promptGuidelines: [
       "List every explicitly named business activity, decision, start and end as a step.",
-      "A timed activity is a task. A judgement point is a separate decision with duration null; never mark a timed detection or test as a decision.",
-      "A named business phase with internal steps is a subprocess step. Its internal steps use parent_id = the subprocess step id.",
+      "A business activity is a task. A judgement point is a separate decision with duration null; never mark a detection or test as a decision. Ordinary tasks and tests may leave duration null (zero time); repair nodes and storage/duty stage activities need duration.",
+      "A named business phase with internal steps or a stage time limit is a subprocess step. Its internal steps use parent_id = the subprocess step id.",
+      "Put a subflow's own wall-clock time limit in total_duration only on the subprocess step; never convert it into rounds, node_visits, or elapsed_* fields.",
+      "If repair completion is not explicitly described, record it as a blocking ambiguity and ask whether it retests or returns to the stage activity; never choose one.",
       "A parent branch out of a subprocess uses exit_step_id to identify the child end step that returns to the parent.",
       "Use the exact Process IR node id you will later use for each step, including structural decision nodes and subprocess block ids.",
       "List sequential, conditional, default, failure and loop connections as branches.",
       "Decision exits may only be conditional/default and need at least one of each. Task conditional exits need a default.",
-      "Put every missing duration, unclear predicate or unclear target into ambiguities.",
+      "Put every missing required duration (repair or stage activity), missing stage total_duration, unclear predicate or unclear target into ambiguities. Ordinary task and test durations are optional and zero-time.",
+      "Do not require every duration before structural analysis; omit an unknown duration and record it as a non-blocking ambiguity. Ordinary task and test durations are optional and zero-time; repair and stage durations are required before simulation.",
+      "Ask only for missing facts that block a legal graph, and never ask the user to restate the whole business description.",
       "If analyze_requirements returns valid=false, fix the analysis and resubmit before validating a Process IR.",
       "If an ambiguity blocks generation, ask the user and do not produce a Process IR yet.",
     ],
@@ -303,7 +335,26 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
                     }),
                   ),
                   description: Type.Optional(Type.String()),
-                  duration: Type.Optional(Type.Number({ minimum: 0 })),
+                  duration: Type.Optional(
+                    Type.Number({
+                      minimum: 0,
+                      description:
+                        "Optional for ordinary tasks and tests (zero time when empty). Required for repair nodes and activities inside storage/duty stage subprocesses.",
+                    }),
+                  ),
+                  total_duration: Type.Optional(
+                    Type.Number({
+                      exclusiveMinimum: 0,
+                      description:
+                        "Only for subprocess steps: the subflow's own wall-clock total duration. Never convert this into rounds or node_visits.",
+                    }),
+                  ),
+                  repair_return_mode: Type.Optional(
+                    Type.Union([
+                      Type.Literal("retest"),
+                      Type.Literal("return_to_stage"),
+                    ]),
+                  ),
                 },
                 { additionalProperties: false },
               ),
@@ -394,12 +445,14 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
     name: "validate_process_model",
     label: "Validate Process IR",
     description:
-      "Send a complete Process IR spec to the existing FastAPI POST /api/processes/validate endpoint. Return its real validation result; never save the model.",
+      "Validate a complete Process IR spec and its requirement coverage through the Agent-owned FastAPI validation endpoint. Return structural/domain issues plus missing steps, missing branches, total_duration coverage, and coverage counts. Never save the model.",
     promptSnippet:
-      "Validate a proposed Process IR by calling the project's FastAPI validator. This tool is read-only and does not save the model.",
+      "Validate a proposed Process IR together with the exact analyze_requirements result so coverage errors are visible before generating a final proposal.",
     promptGuidelines: [
       "Call validate_process_model for every proposed Process IR before reporting it as valid.",
-      "Use the returned valid, content_hash, and issues fields as the source of truth; never treat an HTTP or network error as validation success.",
+      "Always pass the exact analysis object returned by analyze_requirements as analysis when the request is long or layered.",
+      "Use the returned valid, structure_valid, coverage, content_hash, and issues fields as the source of truth; never treat an HTTP or network error as validation success.",
+      "A structure_valid=true result is not enough: requirement_* coverage issues mean the business requirement is not yet complete.",
     ],
     parameters: Type.Object(
       {
@@ -407,11 +460,17 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
           description:
             "The complete ProcessSpec object to validate against the project's current API schema.",
         }),
+        analysis: Type.Optional(
+          Type.Record(Type.String(), Type.Any(), {
+            description:
+              "The exact RequirementAnalysis object returned by analyze_requirements. Required in practice for long or nested requirements so the backend can check coverage.",
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
     async execute(_toolCallId, params, signal) {
-      const url = `${apiBaseUrl()}/api/processes/validate`;
+      const url = `${apiBaseUrl()}/api/agent/processes/validate`;
       let result: ApiRequestResult;
       try {
         result = await requestJson(
@@ -419,7 +478,10 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(params.spec),
+            body: JSON.stringify({
+              spec: params.spec,
+              analysis: params.analysis ?? null,
+            }),
           },
           signal,
         );
@@ -484,7 +546,7 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
     name: "get_process_ir_schema",
     label: "Get Process IR Schema",
     description:
-      "Read the current Process IR JSON Schema from the running FastAPI backend. This is read-only and describes the only supported process-ir/1.0 fields.",
+      "Read the current Process IR JSON Schema from the running FastAPI backend. This is read-only and describes the actual process-ir/1.0 and process-ir/1.1 fields, including subprocess and subflow.total_duration.",
     promptSnippet:
       "Read the real Process IR schema from FastAPI before emitting unusual fields.",
     parameters: Type.Object({}),
@@ -526,7 +588,7 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
     name: "get_reliability_ir_schema",
     label: "Get Reliability IR Schema",
     description:
-      "Read the current Reliability IR JSON Schema from the running FastAPI backend. This is read-only and preserves the existing reliability-ir/1.0 semantics.",
+      "Read the current Reliability IR JSON Schema from the running FastAPI backend. This is read-only and reflects the project’s current reliability-ir semantics, including stage Weibull parameters.",
     promptSnippet:
       "Read the real Reliability IR schema before proposing reliability parameters.",
     parameters: Type.Object({}),
@@ -728,6 +790,7 @@ export default function registerProjectCapabilities(pi: ExtensionAPI) {
     promptGuidelines: [
       "Call get_process_model first to obtain the exact process_id, version, and content_hash.",
       "Pass the complete ReliabilitySpec as spec, bound to that exact version/hash.",
+      "Stage sampling uses cumulative exposure: exponential P_fail(t)=1-exp(-lambda*t), Weibull P_fail(t)=1-exp(-((t/eta)**beta)), where t is the shared storage/duty cumulative exposure. Do not substitute a constant conditional-hazard formula.",
       "Do not claim success unless the tool returns valid=true.",
       "Do not save reliability configuration from this tool.",
     ],

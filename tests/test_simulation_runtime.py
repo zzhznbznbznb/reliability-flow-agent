@@ -858,8 +858,43 @@ def test_repair_count_updates_even_without_explicit_state_effect() -> None:
     assert entity.failure_count == 1
     assert entity.repair_count == 1
     assert entity.ever_failed is True
-    assert entity.currently_failed is True
+    assert entity.currently_failed is False
     assert entity.completed is True
+    assert entity.current_status == "operational"
+    assert entity.node_visits["repair"] == 1
+
+    repair_started = [
+        event
+        for event in entity.history
+        if event.event_type == "repair_started"
+    ]
+    repair_completed = [
+        event
+        for event in entity.history
+        if event.event_type == "repair_completed"
+    ]
+    fault_cleared = [
+        event
+        for event in entity.history
+        if event.event_type == "fault_cleared"
+    ]
+    assert len(repair_started) == 1
+    assert len(repair_completed) == 1
+    assert len(fault_cleared) == 1
+    assert repair_started[0].node_id == "repair"
+    assert repair_completed[0].node_id == "repair"
+    assert repair_started[0].time < repair_completed[0].time
+    assert repair_completed[0].data["currently_failed"] is False
+    assert repair_completed[0].data["repaired"] is True
+    assert fault_cleared[0].time == repair_completed[0].time
+    assert fault_cleared[0].data["source"] == "repair_completed"
+
+    assert len(entity.failure_records) == 1
+    record = entity.failure_records[0]
+    assert record.repaired is True
+    assert record.fault_clear_time == repair_completed[0].time
+    assert record.repair_end_time == repair_completed[0].time
+    assert record.repair_count == 1
 
 
 def test_missing_failure_exit_is_rejected_by_default_policy() -> None:
@@ -1523,3 +1558,28 @@ def test_simulation_window_partial_exposure_uses_absolute_start() -> None:
     assert entity.node_enter_time == 4
     assert entity.node_elapsed_time == 0.5
     assert result.simulation_end == 4.5
+
+
+def test_event_exactly_at_simulation_end_is_not_processed() -> None:
+    process = document_from_spec()
+    reliability = non_participating_reliability(process)
+    result = _run(
+        process,
+        reliability,
+        SimulationConfig(entity_count=1, simulation_end=1, random_seed=203),
+    )
+    entity = result.entities[0]
+    assert result.simulation_end == 1
+    assert entity.completed is False
+    assert entity.final_node_id == "work"
+    assert entity.node_enter_time == 0
+    assert entity.node_elapsed_time == 1
+    assert not any(
+        event.event_type == "node_completed"
+        and event.node_id == "work"
+        and event.time == 1
+        for event in entity.history
+    )
+    assert all(
+        event.time < result.simulation_end for event in entity.history
+    )

@@ -20,7 +20,7 @@ export const PROJECT_FIELDS = [
   {
     key: "description",
     label: "项目描述",
-    kind: "textarea",
+    kind: "text",
     required: true,
     placeholder: "说明项目背景、装备对象和仿真目的",
   },
@@ -28,7 +28,7 @@ export const PROJECT_FIELDS = [
     key: "reliability_target",
     label: "装备使用可靠度目标值",
     kind: "number",
-    required: true,
+    required: false,
     min: 0,
     max: 1,
     step: 0.01,
@@ -38,7 +38,7 @@ export const PROJECT_FIELDS = [
     key: "readiness_target",
     label: "战备完好度目标值",
     kind: "number",
-    required: true,
+    required: false,
     min: 0,
     max: 1,
     step: 0.01,
@@ -49,15 +49,6 @@ export const PROJECT_FIELDS = [
     label: "仿真单位",
     kind: "select",
     required: true,
-  },
-  {
-    key: "simulation_total_time",
-    label: "仿真总时间",
-    kind: "number",
-    required: true,
-    min: 0.000001,
-    step: 0.1,
-    placeholder: "必须大于 0",
   },
   {
     key: "missile_count",
@@ -104,7 +95,7 @@ export function lambdaUnitLabel(unit) {
 function parseTarget(raw) {
   const text = String(raw ?? "").trim();
   if (!text) {
-    return { value: null, error: "必填，请输入 0 到 1 之间的数值" };
+    return { value: null, error: "" };
   }
   const value = Number(text);
   if (!Number.isFinite(value)) {
@@ -140,17 +131,29 @@ export function validateProject(project) {
     fieldErrors.readiness_target = `战备完好度目标值：${readiness.error}`;
     missing.push("战备完好度目标值");
   }
+  if (
+    reliability.value === null &&
+    readiness.value === null &&
+    !reliability.error &&
+    !readiness.error
+  ) {
+    fieldErrors.reliability_target = "至少填写一个目标值";
+    fieldErrors.readiness_target = "至少填写一个目标值";
+    missing.push("目标值（装备使用可靠度或战备完好度至少一个）");
+  }
   const unit = String(source.simulation_unit ?? "").trim();
   if (!SIMULATION_UNIT_VALUES.includes(unit)) {
     fieldErrors.simulation_unit = "请选择仿真单位（小时/天/月/年）";
     missing.push("仿真单位");
   }
   const totalText = String(source.simulation_total_time ?? "").trim();
-  const totalTime = Number(totalText);
-  if (!totalText || !Number.isFinite(totalTime) || totalTime <= 0) {
+  const totalTime = totalText ? Number(totalText) : null;
+  if (
+    totalText &&
+    (!Number.isFinite(totalTime) || totalTime <= 0)
+  ) {
     fieldErrors.simulation_total_time =
-      "仿真总时间必须是大于 0 的合法数值";
-    missing.push("仿真总时间");
+      "手动仿真总时间必须是大于 0 的合法数值";
   }
   const missileText = String(source.missile_count ?? "").trim();
   const missileCount = Number(missileText);

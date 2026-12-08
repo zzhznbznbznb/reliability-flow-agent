@@ -101,6 +101,15 @@ def _rate_is_valid(value: float | None) -> bool:
     return math.isfinite(numeric) and 0 <= numeric <= 1
 
 
+def _positive_finite(value: float | None) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    numeric = float(value)
+    return math.isfinite(numeric) and numeric > 0
+
+
 def _iter_process_nodes(process: ProcessDocument):
     yield from _iter_nodes_from_list(process.nodes)
 
@@ -198,10 +207,23 @@ def validate_reliability(
                 node_id=node.id,
                 field="lambda_unit",
             )
-        if getattr(config, "distribution", "exponential") != "exponential":
+        if getattr(config, "distribution", "exponential") not in {
+            "exponential",
+            "weibull",
+        }:
             issues.error(
                 "reliability_unsupported_distribution",
                 f"节点 {node.id} 使用了不支持的分布: {config.distribution}",
+                node_id=node.id,
+                field="distribution",
+            )
+        elif (
+            getattr(config, "distribution", "exponential") == "weibull"
+            and module_type != "stage"
+        ):
+            issues.error(
+                "reliability_weibull_on_non_stage",
+                f"节点 {node.id} 只有阶段模块可以使用 Weibull 分布",
                 node_id=node.id,
                 field="distribution",
             )
@@ -220,26 +242,69 @@ def validate_reliability(
             if not getattr(config, "participates", False):
                 issues.error(
                     "reliability_stage_not_participating",
-                    f"阶段节点 {node.id} 必须参与指数故障抽样",
+                    f"阶段节点 {node.id} 必须参与故障抽样",
                     node_id=node.id,
                     field="participates",
                 )
-            if config.lambda_per_day is None:
-                issues.error(
-                    "reliability_missing_lambda",
-                    f"阶段节点 {node.id} 没有配置故障率 lambda",
-                    node_id=node.id,
-                    field="lambda",
-                )
-            elif not _lambda_is_valid(config.lambda_per_day):
-                issues.error(
-                    "reliability_invalid_lambda",
-                    f"节点 {node.id} 的 lambda 必须是有限的非负数",
-                    node_id=node.id,
-                    field="lambda",
-                )
-            else:
+            distribution = getattr(
+                config, "distribution", "exponential"
+            )
+            if distribution == "weibull":
+                if config.beta is None or not _positive_finite(config.beta):
+                    issues.error(
+                        "reliability_invalid_weibull_beta",
+                        f"阶段节点 {node.id} 的 Weibull beta 必须是有限正数",
+                        node_id=node.id,
+                        field="beta",
+                    )
+                if config.eta is None or not _positive_finite(config.eta):
+                    issues.error(
+                        "reliability_invalid_weibull_eta",
+                        f"阶段节点 {node.id} 的 Weibull eta 必须是有限正数",
+                        node_id=node.id,
+                        field="eta",
+                    )
+                if config.eta_unit not in VALID_LAMBDA_UNITS:
+                    issues.error(
+                        "reliability_invalid_eta_unit",
+                        f"阶段节点 {node.id} 的 eta_unit 不受支持",
+                        node_id=node.id,
+                        field="eta_unit",
+                    )
+                if config.lambda_per_day is not None:
+                    issues.error(
+                        "reliability_weibull_has_lambda",
+                        f"阶段节点 {node.id} 使用 Weibull 时不能同时配置 lambda",
+                        node_id=node.id,
+                        field="lambda",
+                    )
                 participant_count += 1
+            else:
+                if config.lambda_per_day is None:
+                    issues.error(
+                        "reliability_missing_lambda",
+                        f"阶段节点 {node.id} 没有配置故障率 lambda",
+                        node_id=node.id,
+                        field="lambda",
+                    )
+                elif not _lambda_is_valid(config.lambda_per_day):
+                    issues.error(
+                        "reliability_invalid_lambda",
+                        f"节点 {node.id} 的 lambda 必须是有限的非负数",
+                        node_id=node.id,
+                        field="lambda",
+                    )
+                if config.beta is not None or config.eta is not None:
+                    issues.error(
+                        "reliability_exponential_has_weibull",
+                        f"阶段节点 {node.id} 使用指数分布时不能配置 Weibull 参数",
+                        node_id=node.id,
+                        field="distribution",
+                    )
+                if config.lambda_per_day is not None and _lambda_is_valid(
+                    config.lambda_per_day
+                ):
+                    participant_count += 1
             stage_task_id = getattr(config, "stage_task_id", None)
             if stage_task_id is not None:
                 stage_task = all_nodes.get(stage_task_id)

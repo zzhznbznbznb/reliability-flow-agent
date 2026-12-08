@@ -24,7 +24,11 @@ from app.evaluation.models import (
     EvaluationResult,
     EvaluationTargets,
 )
-from app.simulation.config import ProjectParameters, SimulationConfig
+from app.simulation.config import (
+    ProjectParameters,
+    SimulationConfig,
+    convert_time,
+)
 from app.simulation.models import SimulationResult
 
 EXPERIMENT_SCHEMA_VERSION = "experiment/1.0"
@@ -155,6 +159,22 @@ class ExperimentStore:
                 except Exception:
                     continue
                 overall = record.evaluation.overall
+                simulation = record.simulation
+                step = simulation.reliability_step
+                step_unit = simulation.reliability_step_unit
+                step_source = simulation.reliability_step_unit_source
+                step_effective = simulation.reliability_step_effective
+                if step is None:
+                    raw_step = record.simulation_config.get(
+                        "reliability_step"
+                    )
+                    if raw_step is not None:
+                        step = float(raw_step)
+                        step_unit = simulation.simulation_unit
+                        step_source = "legacy_simulation_unit"
+                        step_effective = convert_time(
+                            step, step_unit, simulation.simulation_unit
+                        )
                 summaries.append(
                     {
                         "result_id": record.result_id,
@@ -174,6 +194,10 @@ class ExperimentStore:
                         "simulation_end": record.simulation.simulation_end,
                         "simulation_duration": record.simulation.simulation_duration,
                         "simulation_unit": record.simulation.simulation_unit,
+                        "reliability_step": step,
+                        "reliability_step_unit": step_unit,
+                        "reliability_step_unit_source": step_source,
+                        "reliability_step_effective": step_effective,
                         "simulation_total_time": (
                             record.project.simulation_total_time
                             if record.project is not None
@@ -182,7 +206,14 @@ class ExperimentStore:
                         "random_seed": record.simulation.random_seed,
                         "target_status": record.evaluation.target_status,
                         "overall_reliability": overall.overall_reliability,
+                        "readiness": overall.readiness,
                         "end_availability": overall.end_availability,
+                        "runtime_semantic_version": (
+                            record.simulation.runtime_semantic_version
+                        ),
+                        "metric_semantics_version": (
+                            record.evaluation.metric_semantics_version
+                        ),
                     }
                 )
             summaries.sort(key=lambda item: item["created_at"], reverse=True)

@@ -2,6 +2,7 @@ from fastapi import Request
 
 from app.agent.session import AgentSessionManager
 from app.experiments.store import ExperimentStore
+from app.optimization.jobs import OptimizationJobManager
 from app.processes.store import ProcessStore
 from app.reliability.store import ReliabilityStore
 
@@ -20,3 +21,7 @@ def get_experiment_store(request: Request) -> ExperimentStore:
 
 def get_agent_manager(request: Request) -> AgentSessionManager:
     return request.app.state.agent_manager
+
+
+def get_optimization_manager(request: Request) -> OptimizationJobManager:
+    return request.app.state.optimization_manager

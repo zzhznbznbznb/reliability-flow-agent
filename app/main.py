@@ -13,12 +13,15 @@ from app.agent.session import AgentSessionManager
 from app.api.agent_routes import router as agent_router
 from app.api.evaluation_routes import router as evaluation_router
 from app.api.experiment_routes import router as experiment_router
+from app.api.optimization_routes import router as optimization_router
 from app.api.process_routes import router as process_router
 from app.api.reliability_routes import router as reliability_router
 from app.api.schema_routes import router as schema_router
 from app.api.simulation_routes import router as simulation_router
 from app.config import Settings, get_settings
 from app.experiments.store import ExperimentStore
+from app.optimization.jobs import OptimizationJobManager
+from app.optimization.store import OptimizationStore
 from app.processes.store import (
     ProcessNotFound,
     ProcessStore,
@@ -35,6 +38,8 @@ def create_app(
     reliability_store: ReliabilityStore | None = None,
     experiment_store: ExperimentStore | None = None,
     agent_manager: AgentSessionManager | None = None,
+    optimization_store: OptimizationStore | None = None,
+    optimization_manager: OptimizationJobManager | None = None,
 ) -> FastAPI:
     app_settings = settings or get_settings()
     app = FastAPI(
@@ -53,13 +58,26 @@ def create_app(
         app_settings.experiments_dir
     )
     app.state.agent_manager = agent_manager or AgentSessionManager(app_settings)
+    app.state.optimization_store = optimization_store or OptimizationStore(
+        app_settings.data_dir / "optimizations"
+    )
+    app.state.optimization_manager = (
+        optimization_manager
+        or OptimizationJobManager(
+            process_store=app.state.process_store,
+            reliability_store=app.state.reliability_store,
+            store=app.state.optimization_store,
+        )
+    )
 
     @app.on_event("startup")
     async def _start_agent_manager() -> None:
+        app.state.optimization_manager.mark_interrupted()
         await app.state.agent_manager.start()
 
     @app.on_event("shutdown")
     async def _shutdown_agent_manager() -> None:
+        app.state.optimization_manager.shutdown()
         await app.state.agent_manager.shutdown()
 
     app.include_router(process_router)
@@ -67,6 +85,7 @@ def create_app(
     app.include_router(simulation_router)
     app.include_router(evaluation_router)
     app.include_router(experiment_router)
+    app.include_router(optimization_router)
     app.include_router(schema_router)
     app.include_router(agent_router)
 
