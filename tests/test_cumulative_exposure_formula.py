@@ -78,5 +78,5 @@ def test_visit_survival_multiplies_cumulative_step_survival() -> None:
     assert survival != pytest.approx(math.exp(-lam * 5.0))
 
 
-def test_runtime_semantic_version_is_cumulative_rule() -> None:
-    assert RUNTIME_SEMANTIC_VERSION == "stepwise-cumulative/2.0"
+def test_runtime_semantic_version_identifies_conditional_exponential_rule() -> None:
+    assert RUNTIME_SEMANTIC_VERSION == "stepwise-exponential-conditional/3.0"

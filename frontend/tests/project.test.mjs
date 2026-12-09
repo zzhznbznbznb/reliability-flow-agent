@@ -16,7 +16,6 @@ const validProject = {
   reliability_target: "0.9",
   readiness_target: "0.85",
   simulation_unit: "day",
-  simulation_total_time: "120",
   missile_count: "10",
 };
 
@@ -26,18 +25,14 @@ test("empty project reports every missing field", () => {
   assert.deepEqual(result.missing, [
     "项目名称",
     "项目描述",
-    "目标值（装备使用可靠度或战备完好度至少一个）",
+    "目标值（使用可用度或战备完好率至少一个）",
     "导弹总数量",
   ]);
 });
 
-test("automatic optimization no longer requires a simulation total time", () => {
-  const result = validateProject({
-    ...validProject,
-    simulation_total_time: "",
-  });
+test("project validation does not require a separate simulation total time", () => {
+  const result = validateProject(validProject);
   assert.equal(result.valid, true);
-  assert.equal(result.values.simulation_total_time, null);
 });
 
 test("one evaluation target is sufficient", () => {
@@ -76,7 +71,6 @@ test("complete project converts numeric fields", () => {
     reliability_target: 0.9,
     readiness_target: 0.85,
     simulation_unit: "day",
-    simulation_total_time: 120,
     missile_count: 10,
   });
 });
@@ -100,17 +94,6 @@ test("missile count must be a positive integer", () => {
   }
 });
 
-test("optional manual simulation total time must still be positive when set", () => {
-  for (const value of ["0", "-1", "abc", "Infinity"]) {
-    const result = validateProject({
-      ...validProject,
-      simulation_total_time: value,
-    });
-    assert.equal(result.valid, false);
-    assert.match(result.fieldErrors.simulation_total_time, /大于 0/);
-  }
-});
-
 test("simulation unit must be one of the supported values", () => {
   const result = validateProject({
     ...validProject,
@@ -124,10 +107,9 @@ test("project payload and targets are derived from the same values", () => {
   const payload = buildProjectPayload(validProject);
   assert.equal(payload.missile_count, 10);
   assert.equal(payload.simulation_unit, "day");
-  assert.equal(payload.simulation_total_time, 120);
   assert.deepEqual(buildTargetsFromProject(validProject), {
-    overall_reliability_min: 0.9,
-    readiness_min: 0.85,
+    readiness_min: 0.9,
+    end_availability_min: 0.85,
   });
 });
 
@@ -156,6 +138,35 @@ test("agent template fills the structured equipment-support requirement", () => 
   assert.doesNotMatch(agentPanelSource, /请用日常语言描述你希望建立的业务流程/);
 });
 
+test("project validation action performs a static check before a trial run", () => {
+  const projectPanelSource = readFileSync(
+    new URL("../src/components/ProjectPanel.jsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(projectPanelSource, /校验并试运行/);
+  assert.match(projectPanelSource, /onValidateAndRun/);
+  assert.match(projectPanelSource, /先检查流程结构和仿真数据/);
+  assert.match(projectPanelSource, /validating \|\| busy \|\| simulationRunning/);
+  assert.match(appSource, /const validateAndRunSimulation = useCallback/);
+  assert.match(appSource, /await validateNow\(\)/);
+  assert.match(appSource, /await startSimulation\(\{ validation \}\)/);
+  assert.match(appSource, /configuredProcessDuration/);
+  assert.match(appSource, /子流程总时长/);
+});
+
+test("agent and project panels expose accessible collapse controls", () => {
+  const projectPanelSource = readFileSync(
+    new URL("../src/components/ProjectPanel.jsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(agentPanelSource, /折叠 Agent 对话/);
+  assert.match(agentPanelSource, /aria-expanded=\{!collapsed\}/);
+  assert.match(projectPanelSource, /折叠项目基本信息与仿真目标/);
+  assert.match(projectPanelSource, /aria-expanded=\{!collapsed\}/);
+  assert.match(appSource, /agentPanelCollapsed/);
+  assert.match(appSource, /agent-collapsed/);
+});
+
 test("using the template replaces the input and never sends automatically", () => {
   assert.match(agentPanelSource, /setInput\(FLOW_REQUIREMENT_TEMPLATE\)/);
   assert.doesNotMatch(agentPanelSource, /window\.confirm\(/);
@@ -172,8 +183,8 @@ const simulationPanelSource = readFileSync(
   "utf8",
 );
 
-test("simulation panel keeps only iteration and seed configuration", () => {
-  assert.match(simulationPanelSource, /id="sim-max-iterations"/);
+test("simulation panel configures candidate sample size and seed", () => {
+  assert.match(simulationPanelSource, /id="sim-samples-per-candidate"/);
   assert.match(simulationPanelSource, /id="sim-seed"/);
   for (const removedId of [
     "sim-start",
@@ -208,7 +219,7 @@ test("simulation panel simplifies time plan and optimization summary", () => {
   assert.doesNotMatch(simulationPanelSource, /循环区域/);
   assert.doesNotMatch(simulationPanelSource, /单次通过时间/);
   assert.doesNotMatch(simulationPanelSource, /<ExperimentHistory/);
-  assert.match(simulationPanelSource, /平均装备使用可靠度/);
+  assert.match(simulationPanelSource, /平均使用可用度/);
   assert.match(simulationPanelSource, /平均战备完好率/);
   assert.match(simulationPanelSource, /最优值/);
   assert.match(simulationPanelSource, /轮平均值/);
@@ -245,7 +256,7 @@ test("process proposal requires full requirement coverage before apply", () => {
   assert.match(appSource, /proposalCoverage\.covered === false/);
   assert.match(agentPanelSource, /isCoverageComplete/);
   assert.match(agentPanelSource, /canApplyProposal/);
-  assert.match(agentPanelSource, /需求覆盖不完整/);
+  assert.match(agentPanelSource, /disabled=\{!canApply\}/);
 });
 
 test("reliability save re-reads the exact process version binding", () => {

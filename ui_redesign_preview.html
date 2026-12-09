@@ -1,0 +1,1432 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Reliability Flow Agent · 前端改版原型</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --muted: #64748b;
+      --muted-2: #94a3b8;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --primary-line: #bfdbfe;
+      --good: #166534;
+      --good-bg: #dcfce7;
+      --good-line: #bbf7d0;
+      --warn: #92400e;
+      --warn-bg: #fffbeb;
+      --warn-line: #fde68a;
+      --danger: #dc2626;
+      --danger-bg: #fef2f2;
+      --danger-line: #fecaca;
+      --radius: 12px;
+      --shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 8px 24px rgba(15, 23, 42, .04);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      overflow: hidden;
+    }
+    button, input, textarea, select { font: inherit; }
+    button { cursor: pointer; }
+    .hidden { display: none !important; }
+    .mono { font-family: var(--mono); }
+
+    /* ---------- header ---------- */
+    .app-header {
+      height: 56px;
+      padding: 0 18px;
+      background: #fff;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-shrink: 0;
+    }
+    .identity { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .logo {
+      width: 34px; height: 34px; border-radius: 9px;
+      background: linear-gradient(145deg, #1e293b, #0f172a);
+      color: #fff; display: flex; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 13px; letter-spacing: .3px;
+      box-shadow: 0 3px 10px rgba(15,23,42,.18);
+    }
+    .identity strong { display: block; font-size: 15px; letter-spacing: .1px; }
+    .identity span { display: block; font-size: 11px; color: var(--muted); margin-top: 1px; }
+    .header-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 24px; padding: 0 9px; border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #f8fafc; color: #475569;
+      font-size: 11px; white-space: nowrap;
+    }
+    .pill.good { background: var(--good-bg); color: var(--good); border-color: var(--good-line); }
+    .pill.warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-line); }
+    .pill.bad { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-line); }
+    .pill.primary { background: var(--primary-soft); color: #1d4ed8; border-color: var(--primary-line); }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+    /* ---------- layout ---------- */
+    .workspace {
+      height: calc(100vh - 56px);
+      padding: 12px;
+      display: grid;
+      grid-template-columns: 350px minmax(560px, 1fr) 380px;
+      gap: 12px;
+      min-height: 0;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      min-height: 0;
+    }
+    .panel-head {
+      padding: 13px 15px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .kicker {
+      color: var(--primary);
+      font-size: 10px;
+      font-weight: 750;
+      letter-spacing: .9px;
+      text-transform: uppercase;
+    }
+    .panel-head h2 { margin: 2px 0 0; font-size: 15px; line-height: 1.25; }
+    .panel-head p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+    .sub-label { color: var(--muted); font-size: 11px; }
+    .btn {
+      height: 30px; padding: 0 12px; border-radius: 7px;
+      border: 1px solid var(--border); background: #fff; color: var(--text);
+      font-size: 12px; font-weight: 600;
+      transition: .15s ease;
+      white-space: nowrap;
+    }
+    .btn:hover { background: #f8fafc; border-color: var(--border-strong); }
+    .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+    .btn.ghost { background: transparent; }
+    .btn.danger { background: #fff5f5; border-color: var(--danger-line); color: var(--danger); }
+    .btn.danger:hover { background: #fee2e2; }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .icon-btn {
+      width: 30px; height: 30px; padding: 0; border-radius: 7px;
+      border: 1px solid var(--border); background: #fff; color: var(--muted);
+    }
+
+    /* ---------- agent ---------- */
+    .agent-panel { display: flex; flex-direction: column; overflow: hidden; }
+    .agent-title { display: flex; align-items: center; gap: 9px; }
+    .ai-badge {
+      width: 30px; height: 30px; border-radius: 9px;
+      background: var(--primary-soft); color: var(--primary);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 12px; font-weight: 800;
+      border: 1px solid var(--primary-line);
+    }
+    .agent-title strong { display: block; font-size: 13px; }
+    .agent-title span { display: block; color: var(--good); font-size: 10px; margin-top: 1px; }
+    .agent-messages {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px;
+      background: linear-gradient(180deg, #fbfdff 0%, #f8fafc 100%);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .message { display: flex; gap: 8px; align-items: flex-start; }
+    .message.user { flex-direction: row-reverse; }
+    .avatar {
+      width: 25px; height: 25px; border-radius: 8px; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 9px; font-weight: 800;
+      background: var(--primary-soft); color: var(--primary);
+      border: 1px solid var(--primary-line);
+    }
+    .message.user .avatar { background: #f1f5f9; color: #475569; border-color: var(--border); }
+    .bubble {
+      max-width: 86%;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fff;
+      color: #334155;
+      font-size: 12px;
+      line-height: 1.55;
+      box-shadow: 0 1px 2px rgba(15,23,42,.02);
+    }
+    .message.user .bubble { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .bubble .meta { display: block; font-size: 9px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .5px; }
+    .message.user .bubble .meta { color: rgba(255,255,255,.72); }
+    .agent-compose {
+      flex-shrink: 0;
+      padding: 12px;
+      border-top: 1px solid var(--border);
+      background: #fff;
+    }
+    .agent-compose textarea {
+      width: 100%;
+      min-height: 116px;
+      resize: vertical;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 11px;
+      outline: none;
+      color: var(--text);
+      background: #fbfdff;
+      line-height: 1.55;
+      transition: .15s ease;
+    }
+    .agent-compose textarea:focus { border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(37,99,235,.11); background: #fff; }
+    .compose-actions {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .compose-hint { color: var(--muted-2); font-size: 10px; }
+    .compose-buttons { display: flex; gap: 7px; }
+
+    /* ---------- main column ---------- */
+    .main-column {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow: hidden;
+    }
+    .project-panel { flex-shrink: 0; overflow: hidden; }
+    .project-head-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
+    .project-grid {
+      padding: 12px 15px 14px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px 12px;
+      align-items: end;
+    }
+    .field { min-width: 0; }
+    .field.name-field { grid-column: span 2; }
+    .field.desc-field { grid-column: span 2; }
+    .field label {
+      display: flex; align-items: center; gap: 4px;
+      color: #475569; font-size: 10.5px; font-weight: 650;
+      margin-bottom: 4px;
+    }
+    .required { color: var(--danger); }
+    .optional-note { color: var(--muted-2); font-weight: 400; }
+    .field input, .field select, .field textarea {
+      width: 100%; height: 31px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 0 9px;
+      background: #fff;
+      color: var(--text);
+      outline: none;
+      transition: .15s ease;
+    }
+    .field textarea { height: 54px; padding: 7px 9px; resize: vertical; line-height: 1.4; }
+    .field input:focus, .field select:focus, .field textarea:focus { border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(37,99,235,.09); }
+    .field input[aria-invalid="true"], .field textarea[aria-invalid="true"] { border-color: #fca5a5; background: #fffafa; }
+    .field-error { min-height: 13px; margin-top: 3px; color: var(--danger); font-size: 10px; }
+    .target-note { color: var(--muted-2); font-size: 9.5px; margin-left: 2px; }
+
+    /* ---------- canvas ---------- */
+    .canvas-card { flex: 1 1 auto; min-height: 310px; display: flex; flex-direction: column; overflow: hidden; }
+    .canvas-head { padding: 11px 15px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; }
+    .canvas-head strong { font-size: 13px; }
+    .canvas-head .sub-label { margin-left: 6px; }
+    .legend { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 10px; flex-wrap: wrap; }
+    .legend span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+    .legend i { width: 8px; height: 8px; border-radius: 3px; display: inline-block; }
+    .legend .l-task { background: #fff; border: 1.5px solid #93c5fd; }
+    .legend .l-stage { background: #f8fafc; border: 1.5px dashed #64748b; }
+    .legend .l-test { background: #eff6ff; border: 1.5px solid #60a5fa; }
+    .legend .l-repair { background: #fff7ed; border: 1.5px solid #fb923c; }
+    .canvas-viewport {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      background-color: #f8fafc;
+      background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+      background-size: 18px 18px;
+      padding: 16px 20px 24px;
+      position: relative;
+    }
+    .canvas-lock-tip {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      z-index: 5;
+      padding: 3px 8px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, .92);
+      color: var(--muted);
+      font-size: 10px;
+      pointer-events: none;
+    }
+    .flow-stage {
+      position: relative;
+      width: 760px;
+      height: 850px;
+      margin: 0 auto;
+      flex-shrink: 0;
+      user-select: none;
+    }
+    .flow-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .flow-line { fill: none; stroke: #64748b; stroke-width: 1.6; }
+    .flow-line.dashed { stroke-dasharray: 5 5; }
+    .flow-label { fill: #64748b; font-size: 10px; font-family: inherit; }
+    .flow-label.good { fill: #15803d; }
+    .group-box {
+      position: absolute;
+      z-index: 2;
+      border: 1.5px dashed #94a3b8;
+      border-radius: 14px;
+      background: rgba(248, 250, 252, .55);
+      cursor: pointer;
+      transition: .15s ease;
+    }
+    .group-box:hover { background: rgba(239, 246, 255, .55); border-color: #64748b; }
+    .group-box.active { border-color: #2563eb; background: rgba(248, 250, 252, .4); box-shadow: 0 0 0 2px rgba(37,99,235,.12); }
+    .group-box.deleted { opacity: .32; border-color: #ef4444; background: rgba(254, 242, 242, .7); }
+    .group-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 700;
+      color: #475569;
+      white-space: nowrap;
+      line-height: 1.3;
+    }
+    .group-meta {
+      display: inline-block;
+      border-radius: 999px;
+      padding: 1px 6px;
+      background: #eef2f7;
+      color: #64748b;
+      font-size: 9px;
+      white-space: nowrap;
+      line-height: 1.3;
+    }
+    .subprocess-header {
+      position: absolute;
+      top: -11px;
+      left: 14px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 6px;
+      background: #f8fafc;
+      max-width: calc(100% - 28px);
+    }
+    .flow-node {
+      position: absolute;
+      z-index: 3;
+      width: 188px;
+      min-height: 62px;
+      padding: 7px 12px;
+      border: 1.5px solid #cfd8e3;
+      border-radius: 8px;
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color .12s ease, box-shadow .12s ease, opacity .12s ease;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, .06);
+    }
+    .flow-node:hover { border-color: #93b4f5; }
+    .flow-node.active { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,.14), 0 4px 10px rgba(15,23,42,.1); }
+    .flow-node.deleted { opacity: .32; border-color: #ef4444; background: #fef2f2; }
+    .flow-node strong { font-size: 13px; font-weight: 700; color: #1e293b; line-height: 1.25; }
+    .flow-node .node-summary { color: #64748b; font-size: 10px; line-height: 1.2; white-space: nowrap; }
+    .flow-node .node-kind { display: none; }
+    .flow-node.start, .flow-node.end {
+      width: 152px; min-height: 50px; padding: 6px 18px; border-radius: 999px;
+    }
+    .flow-node.start { border-color: #9fe0c2; background: #f1fcf6; }
+    .flow-node.end { border-color: #b9d1ff; background: #f3f7ff; }
+    .flow-node.start strong, .flow-node.end strong { font-size: 12px; }
+    .flow-node.start .node-summary, .flow-node.end .node-summary { color: #64748b; }
+    .flow-node.test, .flow-node.repair, .flow-node.activity, .flow-node.stage-task {
+      background: #fff;
+      border-color: #cfd8e3;
+    }
+    .flow-diamond {
+      position: absolute;
+      z-index: 3;
+      width: 176px;
+      height: 54px;
+      border-radius: 999px;
+      border: 1.5px solid #f59e0b;
+      background: #fff8eb;
+      color: #b45309;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(180,83,9,.08);
+      transition: box-shadow .12s ease, opacity .12s ease;
+    }
+    .flow-diamond:hover { box-shadow: 0 4px 10px rgba(180,83,9,.14); }
+    .flow-diamond.active { box-shadow: 0 0 0 2px rgba(245,158,11,.22); background: #fef3c7; }
+    .flow-diamond.deleted { opacity: .32; border-color: #ef4444; background: #fef2f2; color: #9f1239; }
+    .canvas-footnote {
+      flex-shrink: 0;
+      height: 28px;
+      padding: 0 14px;
+      border-top: 1px solid var(--border);
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--muted);
+      font-size: 10px;
+    }
+    .canvas-footnote .ok { color: var(--good); }
+
+    /* ---------- simulation panel (same floating pattern as current app) ---------- */
+    .simulation-panel {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
+      z-index: 25;
+      max-height: 62%;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: #fff;
+      box-shadow: 0 18px 48px rgba(20, 38, 65, .24);
+      padding: 14px 16px 16px;
+    }
+    .simulation-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 12px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .simulation-head h2 { margin: 2px 0 0; font-size: 16px; }
+    .simulation-head p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+    .simulation-head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .simulation-body { display: flex; flex-direction: column; gap: 10px; }
+    .results-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .metric-card {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      background: #fbfcfe;
+      min-width: 0;
+    }
+    .metric-card.good { border-color: #cdeadd; background: #f4fbf7; }
+    .metric-label { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .02em; }
+    .metric-value { color: var(--text); font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
+    .metric-value small { font-size: 11px; font-weight: 600; color: var(--muted); margin-left: 2px; }
+    .metric-note { color: var(--muted-2); font-size: 10px; }
+    .simulation-results { padding-top: 12px; }
+    .simulation-table-placeholder {
+      margin-top: 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fbfcfe;
+      overflow: hidden;
+    }
+    .simulation-table-placeholder-head {
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      background: #f8fafc;
+      color: #475569;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+    }
+    .simulation-table-placeholder-body {
+      min-height: 74px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted-2);
+      font-size: 11px;
+      border: 1px dashed #dbe4ef;
+      margin: 10px;
+      border-radius: 8px;
+      background: #fff;
+    }
+
+    /* ---------- inspector ---------- */
+    .inspector-panel { display: flex; flex-direction: column; overflow: hidden; }
+    .inspector-head { padding: 13px 15px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+    .inspector-head h2 { margin: 2px 0 0; font-size: 15px; }
+    .inspector-head p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+    .inspector-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px 15px 12px; display: flex; flex-direction: column; gap: 12px; }
+    .param-list-wrap { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+    .param-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    .param-table thead th {
+      position: sticky; top: 0; z-index: 1;
+      background: #f8fafc; color: var(--muted);
+      font-size: 10px; font-weight: 700; text-align: left;
+      padding: 8px 12px; border-bottom: 1px solid var(--border);
+    }
+    .param-table tbody tr { border-bottom: 1px solid #f1f5f9; cursor: pointer; transition: background .12s ease; }
+    .param-table tbody tr:hover { background: #f8fafc; }
+    .param-table tbody tr.active { background: var(--primary-soft); }
+    .param-table td { padding: 8px 12px; vertical-align: top; }
+    .param-name { color: var(--text); font-size: 11px; font-weight: 650; line-height: 1.3; }
+    .param-sub { color: var(--muted); font-size: 9.5px; margin-top: 2px; line-height: 1.3; }
+    .param-tag { display: inline-block; font-family: var(--mono); font-size: 9.5px; background: #f1f5f9; padding: 2px 5px; border-radius: 4px; white-space: nowrap; }
+    .param-table tr.active .param-tag { background: #dbeafe; color: #1e40af; }
+    .inspector-empty { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; color: var(--muted); }
+    .empty-icon { width: 52px; height: 52px; border-radius: 16px; background: var(--primary-soft); border: 1px solid var(--primary-line); display: flex; align-items: center; justify-content: center; color: var(--primary); font-weight: 800; font-size: 15px; margin-bottom: 10px; }
+    .inspector-empty strong { color: var(--text); font-size: 13px; margin-bottom: 4px; }
+    .node-type-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .type-badge { display: inline-flex; align-items: center; height: 23px; padding: 0 8px; border-radius: 6px; background: var(--primary-soft); border: 1px solid var(--primary-line); color: #1d4ed8; font-size: 10px; font-weight: 750; }
+    .node-id { color: var(--muted-2); font-size: 10px; }
+    .form-group { display: flex; flex-direction: column; gap: 4px; }
+    .form-group label { color: #475569; font-size: 10.5px; font-weight: 650; }
+    .form-group input, .form-group select {
+      width: 100%; height: 32px; border: 1px solid var(--border); border-radius: 7px; padding: 0 9px; outline: none; background: #fff; color: var(--text);
+    }
+    .form-group input:focus, .form-group select:focus { border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(37,99,235,.09); }
+    .form-group input:disabled, .form-group select:disabled { background: #f8fafc; color: var(--muted); }
+    .form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+    .form-hint { color: var(--muted-2); font-size: 9.5px; line-height: 1.45; }
+    .field-hint { color: var(--muted); font-size: 10px; margin-top: 1px; }
+    .notice {
+      padding: 10px 11px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.55;
+    }
+    .notice.good { background: #f0fdf4; border-color: #dcfce7; color: #166534; }
+    .notice.warn { background: #fffbeb; border-color: #fef3c7; color: #92400e; }
+    .code-hint { font-family: var(--mono); font-size: 9.5px; color: var(--muted-2); background: #f8fafc; border: 1px solid var(--border); padding: 2px 5px; border-radius: 4px; display: inline-block; }
+    .inspector-actions {
+      flex-shrink: 0;
+      padding: 12px 15px 14px;
+      border-top: 1px solid var(--border);
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .inspector-actions .btn { width: 100%; height: 32px; }
+    .checkbox-row { display: flex; align-items: center; gap: 7px; height: 32px; }
+    .checkbox-row input { width: 15px; height: 15px; accent-color: var(--primary); }
+    .checkbox-row label { color: #475569; font-size: 11px; font-weight: 650; }
+
+    /* ---------- toast / modal ---------- */
+    .toast-wrap {
+      position: fixed;
+      right: 20px; bottom: 20px;
+      z-index: 80;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .toast {
+      min-width: 240px; max-width: 360px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: #fff;
+      box-shadow: 0 12px 30px rgba(15,23,42,.18);
+      font-size: 12px;
+      animation: toast-in .18s ease-out;
+    }
+    .toast.good { background: #14532d; border-color: #166534; }
+    .toast.bad { background: #7f1d1d; border-color: #991b1b; }
+    @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(15,23,42,.32);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal {
+      width: min(420px, 100%);
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: 0 24px 70px rgba(15,23,42,.25);
+      padding: 18px;
+    }
+    .modal h3 { margin: 0 0 6px; font-size: 15px; }
+    .modal p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .modal-actions { margin-top: 16px; display: flex; justify-content: flex-end; gap: 8px; }
+
+    @media (max-width: 1560px) {
+      .workspace { grid-template-columns: 320px minmax(520px, 1fr) 350px; }
+      .message .bubble { max-width: 90%; }
+    }
+    @media (max-width: 1400px) {
+      body { overflow: auto; }
+      .workspace { height: auto; min-height: calc(100vh - 56px); }
+      .agent-panel { height: 640px; }
+      .main-column { min-height: 940px; overflow: visible; }
+      .inspector-panel { height: 640px; }
+      .canvas-card { min-height: 500px; }
+      .project-grid { gap: 8px 10px; }
+      .simulation-panel { position: fixed; left: 12px; right: 12px; bottom: 12px; max-height: 70vh; }
+    }
+    @media (max-width: 1320px) {
+      .workspace { grid-template-columns: 300px minmax(480px, 1fr) 330px; gap: 10px; padding: 10px; }
+    }
+    @media (max-width: 1120px) {
+      body { overflow: auto; }
+      .workspace {
+        height: auto;
+        min-height: calc(100vh - 56px);
+        grid-template-columns: 300px minmax(0, 1fr);
+        overflow: visible;
+      }
+      .agent-panel { height: 640px; }
+      .main-column { min-height: 900px; overflow: visible; }
+      .inspector-panel { grid-column: 1 / -1; height: 520px; }
+      .canvas-card { min-height: 430px; }
+      .simulation-panel { position: fixed; left: 12px; right: 12px; bottom: 12px; max-height: 70vh; }
+    }
+    @media (max-width: 840px) {
+      .workspace { grid-template-columns: 1fr; }
+      .agent-panel { height: 560px; }
+      .main-column { min-height: 980px; }
+      .inspector-panel { height: 560px; }
+      .project-grid { grid-template-columns: 1fr 1fr; }
+      .field.desc-field { grid-column: span 2; }
+      .results-grid { grid-template-columns: 1fr; }
+      .header-meta { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="identity">
+      <div class="logo">RF</div>
+      <div>
+        <strong>Reliability Flow Agent</strong>
+        <span>通用流程建模与设备可靠性仿真 · Phase 4B</span>
+      </div>
+    </div>
+    <div class="header-meta">
+      <span class="pill good">离线仿真可用</span>
+      <span class="pill">LLM 未启用</span>
+      <span class="pill">Process IR 单源</span>
+      <span class="pill primary"><span class="dot"></span>HTML 原型</span>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <!-- ========== Left: Agent ========== -->
+    <aside class="card agent-panel">
+      <div class="panel-head">
+        <div class="agent-title">
+          <div class="ai-badge">AI</div>
+          <div>
+            <strong>流程建模 Agent</strong>
+            <span>已连接 · 原型对话</span>
+          </div>
+        </div>
+        <span class="pill good"><span class="dot"></span>就绪</span>
+      </div>
+
+      <div class="agent-messages" id="agentMessages">
+        <div class="message">
+          <div class="avatar">AG</div>
+          <div class="bubble">
+            <span class="meta">Agent</span>
+            已根据示例需求生成装备保障流程：开始 → 贮存子流程 → 运输 → 装卸 → 值班子流程 → 结束。贮存和值班子流程内部包含任务、检测、判断和维修节点。
+          </div>
+        </div>
+        <div class="message">
+          <div class="avatar">AG</div>
+          <div class="bubble">
+            <span class="meta">Agent</span>
+            点击画布上的任意流程块，右侧会切换为该节点的可靠性参数。此页面仅用于原型预览，不会调用真实 Agent 或运行仿真。
+          </div>
+        </div>
+      </div>
+
+      <div class="agent-compose">
+        <textarea id="agentInput" placeholder="输入你的流程修改需求，例如：把贮存阶段总时长改为 45 天，并把贮存故障率调整为 0.003..."></textarea>
+        <div class="compose-actions">
+          <span class="compose-hint">Enter 发送 · Shift+Enter 换行</span>
+          <div class="compose-buttons">
+            <button type="button" class="btn" id="templateBtn">使用模板</button>
+            <button type="button" class="btn primary" id="sendBtn">发送</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ========== Center: project + canvas + results ========== -->
+    <main class="main-column">
+      <section class="card project-panel">
+        <div class="panel-head">
+          <div>
+            <span class="kicker">PROJECT PARAMETERS</span>
+            <h2>项目基本信息与仿真目标</h2>
+            <p>目标值至少填写一个；仿真总时间已从本原型中移除。</p>
+          </div>
+          <div class="project-head-actions">
+            <span class="pill good" id="projectStatus"><span class="dot"></span>参数校验通过</span>
+            <button type="button" class="btn" id="validateProjectBtn">校验流程</button>
+            <button type="button" class="btn" id="saveVersionBtn">保存新版本</button>
+            <button type="button" class="btn" id="simulationPanelBtn">仿真面板</button>
+            <button type="button" class="btn primary" id="runSimulationBtn">运行仿真</button>
+          </div>
+        </div>
+
+        <div class="project-grid">
+          <div class="field name-field">
+            <label for="projectName">项目名称 <span class="required">*</span></label>
+            <input id="projectName" type="text" value="装备贮存-运输-装舰-值班保障流程" />
+            <div class="field-error" id="error-projectName"></div>
+          </div>
+          <div class="field">
+            <label for="projectUnit">仿真单位 <span class="required">*</span></label>
+            <select id="projectUnit">
+              <option value="hour">小时</option>
+              <option value="day" selected>天</option>
+              <option value="month">月</option>
+              <option value="year">年</option>
+            </select>
+            <div class="field-error" id="error-projectUnit"></div>
+          </div>
+          <div class="field">
+            <label for="missileCount">导弹总数量 <span class="required">*</span></label>
+            <input id="missileCount" type="number" min="1" step="1" value="100" />
+            <div class="field-error" id="error-missileCount"></div>
+          </div>
+          <div class="field">
+            <label for="reliabilityTarget">装备使用可靠度目标值 <span class="target-note">二选一</span></label>
+            <input id="reliabilityTarget" type="number" min="0" max="1" step="0.01" value="0.85" placeholder="0 ~ 1" />
+            <div class="field-error" id="error-reliabilityTarget"></div>
+          </div>
+          <div class="field">
+            <label for="readinessTarget">战备完好度目标值 <span class="target-note">二选一</span></label>
+            <input id="readinessTarget" type="number" min="0" max="1" step="0.01" value="0.925" placeholder="0 ~ 1" />
+            <div class="field-error" id="error-readinessTarget"></div>
+          </div>
+          <div class="field desc-field">
+            <label for="projectDescription">项目描述 <span class="required">*</span></label>
+            <textarea id="projectDescription">装备贮存、运输、装卸、值班保障流程建模与设备可靠性仿真示例。</textarea>
+            <div class="field-error" id="error-projectDescription"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card canvas-card">
+        <div class="canvas-head">
+          <div>
+            <strong>流程画布</strong>
+            <span class="sub-label">装备保障流程 · 嵌套结构示例</span>
+          </div>
+        </div>
+
+        <div class="canvas-viewport" id="canvasViewport">
+          <div class="canvas-lock-tip">画布已固定 · 点击模块编辑，点击空白返回列表</div>
+          <div class="flow-stage" id="flowStage">
+            <svg class="flow-svg" viewBox="0 0 760 850" aria-hidden="true">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+                </marker>
+              </defs>
+
+              <path class="flow-line" data-from="start" data-to="storage_stage" d="M 360 60 C 360 72 360 86 360 100" marker-end="url(#arrow)" />
+              <path class="flow-line" data-from="storage_task" data-to="storage_test" d="M 360 162 C 360 168 360 172 360 178" marker-end="url(#arrow)" />
+              <path class="flow-line" data-from="storage_test" data-to="storage_decision" d="M 360 240 C 360 246 360 250 360 256" marker-end="url(#arrow)" />
+              <path class="flow-line" data-from="storage_decision" data-to="storage_repair" d="M 448 283 C 456 283 462 283 470 283" marker-end="url(#arrow)" />
+              <text class="flow-label" x="455" y="276">是</text>
+              <path class="flow-line" data-from="storage_repair" data-to="storage_test" d="M 564 318 C 648 338 648 158 360 178" marker-end="url(#arrow)" />
+              <text class="flow-label" x="610" y="246">复检</text>
+              <path class="flow-line" data-from="storage_decision" data-to="storage_task" d="M 360 310 C 444 330 444 80 360 100" marker-end="url(#arrow)" />
+              <text class="flow-label good" x="450" y="208">通过</text>
+              <path class="flow-line" data-from="storage_stage" data-to="transport" d="M 360 330 C 360 336 360 344 360 350" marker-end="url(#arrow)" />
+              <text class="flow-label" x="368" y="342">到期退出</text>
+
+              <path class="flow-line" data-from="transport" data-to="load" d="M 360 412 C 360 418 360 424 360 430" marker-end="url(#arrow)" />
+              <path class="flow-line" data-from="load" data-to="duty_stage" d="M 360 492 C 360 506 360 526 360 540" marker-end="url(#arrow)" />
+
+              <path class="flow-line" data-from="duty_task" data-to="duty_test" d="M 360 602 C 360 608 360 612 360 618" marker-end="url(#arrow)" />
+              <path class="flow-line" data-from="duty_test" data-to="duty_decision" d="M 360 680 C 360 686 360 690 360 696" marker-end="url(#arrow)" />
+              <path class="flow-line" data-from="duty_decision" data-to="duty_repair" d="M 448 723 C 456 723 462 723 470 723" marker-end="url(#arrow)" />
+              <text class="flow-label" x="455" y="716">是</text>
+              <path class="flow-line" data-from="duty_repair" data-to="duty_test" d="M 564 758 C 648 778 648 598 360 618" marker-end="url(#arrow)" />
+              <text class="flow-label" x="610" y="686">复检</text>
+              <path class="flow-line" data-from="duty_decision" data-to="duty_task" d="M 360 750 C 444 770 444 520 360 540" marker-end="url(#arrow)" />
+              <text class="flow-label good" x="450" y="648">通过</text>
+              <path class="flow-line" data-from="duty_stage" data-to="end" d="M 360 770 C 360 776 360 784 360 790" marker-end="url(#arrow)" />
+              <text class="flow-label" x="368" y="780">到期退出</text>
+            </svg>
+
+            <div class="group-box" data-node-id="storage_stage" data-parent="" style="left:50px;top:80px;width:620px;height:250px;" onclick="selectNode('storage_stage', event)">
+              <div class="subprocess-header">
+                <span class="group-label" id="label-storage_stage">贮存子流程</span>
+                <span class="group-meta" id="meta-storage_stage">λ=0.0045</span>
+              </div>
+            </div>
+            <div class="flow-node activity start" data-node-id="start" style="left:284px;top:10px;" onclick="selectNode('start', event)">
+              <strong>开始</strong><span class="node-summary">流程入口</span>
+            </div>
+            <div class="flow-node stage-task" data-node-id="storage_task" data-parent="storage_stage" style="left:266px;top:100px;" onclick="selectNode('storage_task', event)">
+              <strong>贮存</strong><span class="node-summary">10天 · λ=0.0045</span>
+            </div>
+            <div class="flow-node test" data-node-id="storage_test" data-parent="storage_stage" style="left:266px;top:178px;" onclick="selectNode('storage_test', event)">
+              <strong>贮存检测</strong><span class="node-summary">Ft=0.90</span>
+            </div>
+            <div class="flow-diamond" data-node-id="storage_decision" data-parent="storage_stage" style="left:272px;top:256px;" onclick="selectNode('storage_decision', event)">是否故障</div>
+            <div class="flow-node repair" data-node-id="storage_repair" data-parent="storage_stage" style="left:470px;top:256px;" onclick="selectNode('storage_repair', event)">
+              <strong>贮存维修</strong><span class="node-summary">1天</span>
+            </div>
+
+            <div class="flow-node activity" data-node-id="transport" style="left:266px;top:350px;" onclick="selectNode('transport', event)">
+              <strong>运输任务</strong><span class="node-summary">1天</span>
+            </div>
+            <div class="flow-node activity" data-node-id="load" style="left:266px;top:430px;" onclick="selectNode('load', event)">
+              <strong>装卸任务</strong><span class="node-summary">1天</span>
+            </div>
+
+            <div class="group-box" data-node-id="duty_stage" data-parent="" style="left:50px;top:520px;width:620px;height:250px;" onclick="selectNode('duty_stage', event)">
+              <div class="subprocess-header">
+                <span class="group-label" id="label-duty_stage">值班子流程</span>
+                <span class="group-meta" id="meta-duty_stage">λ=0.0015</span>
+              </div>
+            </div>
+            <div class="flow-node stage-task" data-node-id="duty_task" data-parent="duty_stage" style="left:266px;top:540px;" onclick="selectNode('duty_task', event)">
+              <strong>值班</strong><span class="node-summary">10天 · λ=0.0015</span>
+            </div>
+            <div class="flow-node test" data-node-id="duty_test" data-parent="duty_stage" style="left:266px;top:618px;" onclick="selectNode('duty_test', event)">
+              <strong>值班检测</strong><span class="node-summary">Ft=0.90</span>
+            </div>
+            <div class="flow-diamond" data-node-id="duty_decision" data-parent="duty_stage" style="left:272px;top:696px;" onclick="selectNode('duty_decision', event)">是否故障</div>
+            <div class="flow-node repair" data-node-id="duty_repair" data-parent="duty_stage" style="left:470px;top:696px;" onclick="selectNode('duty_repair', event)">
+              <strong>值班维修</strong><span class="node-summary">1天</span>
+            </div>
+
+            <div class="flow-node end" data-node-id="end" style="left:284px;top:790px;" onclick="selectNode('end', event)">
+              <strong>结束</strong><span class="node-summary">流程出口</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="canvas-footnote">
+          <span class="ok">● 校验通过</span>
+          <span>点击节点配置参数 · 原型不写回 IR</span>
+        </div>
+      </section>
+
+      <section class="simulation-panel hidden" id="simulationPanel" aria-label="仿真运行与结果">
+        <div class="simulation-head">
+          <div>
+            <span class="kicker">SIMULATION + EVALUATION</span>
+            <h2>仿真运行与结果</h2>
+            <p>保留原有仿真面板布局，仅精简为两项核心指标；下方预留后续详细数据表格区域。</p>
+          </div>
+          <div class="simulation-head-actions">
+            <span class="pill good">已完成</span>
+            <span class="pill warn"><span class="dot"></span>原型示例</span>
+            <button type="button" class="btn" id="closeSimulationBtn">收起</button>
+          </div>
+        </div>
+        <div class="simulation-results">
+          <div class="results-grid">
+            <div class="metric-card">
+              <span class="metric-label">装备使用可靠度（实际）</span>
+              <strong class="metric-value">85.00<small>%</small></strong>
+              <span class="metric-note">示例值，非真实仿真结果</span>
+            </div>
+            <div class="metric-card good">
+              <span class="metric-label">战备完好度（时间口径）</span>
+              <strong class="metric-value">92.50<small>%</small></strong>
+              <span class="metric-note">示例值，非真实仿真结果</span>
+            </div>
+          </div>
+          <div class="simulation-table-placeholder">
+            <div class="simulation-table-placeholder-head">仿真详细数据 · 表格占位区域</div>
+            <div class="simulation-table-placeholder-body">后续将在此展示仿真相关详细数据；字段与内容待确认。</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ========== Right: inspector ========== -->
+    <aside class="card inspector-panel">
+      <div class="inspector-head">
+        <span class="kicker" id="inspectorKicker">PROCESS INSPECTOR</span>
+        <h2 id="inspectorTitle">模块参数检查列表</h2>
+        <p id="inspectorSub">点击画布模块可编辑参数，点击空白处返回列表</p>
+      </div>
+
+      <div class="param-list-wrap" id="paramListWrap">
+        <table class="param-table">
+          <thead>
+            <tr><th>模块名称</th><th>时长</th><th>故障率 / 检测率</th></tr>
+          </thead>
+          <tbody id="paramTableBody"></tbody>
+        </table>
+      </div>
+
+      <div class="inspector-body hidden" id="inspectorBody">
+        <div class="node-type-row">
+          <span class="type-badge" id="nodeTypeBadge">节点</span>
+          <span class="node-id mono" id="nodeIdText"></span>
+        </div>
+        <div id="inspectorFields"></div>
+      </div>
+
+      <div class="inspector-actions hidden" id="inspectorActions">
+        <button type="button" class="btn primary" id="applyNodeBtn">应用节点修改</button>
+        <button type="button" class="btn danger" id="deleteNodeBtn">删除节点</button>
+      </div>
+    </aside>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+
+  <div class="modal-backdrop hidden" id="deleteModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle">
+      <h3 id="deleteModalTitle">确认删除节点</h3>
+      <p id="deleteModalText">此操作只会在原型中模拟删除，不会修改任何项目文件。</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" id="cancelDeleteBtn">取消</button>
+        <button type="button" class="btn danger" id="confirmDeleteBtn">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const nodeData = {
+      start: {
+        id: 'start', name: '开始', type: 'start', typeLabel: '开始节点',
+        summary: '流程入口'
+      },
+      storage_stage: {
+        id: 'storage_stage', name: '贮存子流程', type: 'subprocess', typeLabel: '贮存阶段 (stage)',
+        totalDuration: 30, lambda: 0.0045, lambdaUnit: 'per_day',
+        stageTask: 'storage_task', summary: '总时长 30 天 · λ=0.0045'
+      },
+      storage_task: {
+        id: 'storage_task', name: '贮存', type: 'task', moduleType: 'stage_task',
+        parent: 'storage_stage', duration: 10, stageLambda: 0.0045,
+        summary: '10 天/次 · λ=0.0045'
+      },
+      storage_test: {
+        id: 'storage_test', name: '贮存检测', type: 'test', parent: 'storage_stage',
+        moduleType: 'test', detectionRate: 0.90, testTime: 0,
+        summary: 'Ft=0.90 · 零耗时'
+      },
+      storage_decision: {
+        id: 'storage_decision', name: '是否故障', type: 'decision', parent: 'storage_stage',
+        summary: '检测结果分支'
+      },
+      storage_repair: {
+        id: 'storage_repair', name: '贮存维修', type: 'repair', parent: 'storage_stage',
+        duration: 1, summary: '维修 1 天'
+      },
+      transport: {
+        id: 'transport', name: '运输任务', type: 'task', moduleType: 'activity',
+        duration: 1, participates: false, lambda: null, lambdaUnit: 'per_day',
+        summary: '1 天 · 不参与 λ'
+      },
+      load: {
+        id: 'load', name: '装卸任务', type: 'task', moduleType: 'activity',
+        duration: 1, participates: false, lambda: null, lambdaUnit: 'per_day',
+        summary: '1 天 · 不参与 λ'
+      },
+      duty_stage: {
+        id: 'duty_stage', name: '值班子流程', type: 'subprocess', typeLabel: '值班阶段 (stage)',
+        totalDuration: 40, lambda: 0.0015, lambdaUnit: 'per_day',
+        stageTask: 'duty_task', summary: '总时长 40 天 · λ=0.0015'
+      },
+      duty_task: {
+        id: 'duty_task', name: '值班', type: 'task', moduleType: 'stage_task',
+        parent: 'duty_stage', duration: 10, stageLambda: 0.0015,
+        summary: '10 天/次 · λ=0.0015'
+      },
+      duty_test: {
+        id: 'duty_test', name: '值班检测', type: 'test', parent: 'duty_stage',
+        moduleType: 'test', detectionRate: 0.90, testTime: 0,
+        summary: 'Ft=0.90 · 零耗时'
+      },
+      duty_decision: {
+        id: 'duty_decision', name: '是否故障', type: 'decision', parent: 'duty_stage',
+        summary: '检测结果分支'
+      },
+      duty_repair: {
+        id: 'duty_repair', name: '值班维修', type: 'repair', parent: 'duty_stage',
+        duration: 1, summary: '维修 1 天'
+      },
+      end: {
+        id: 'end', name: '结束', type: 'end', typeLabel: '结束节点',
+        summary: '流程出口'
+      }
+    };
+
+    let selectedNodeId = null;
+    let pendingDeleteId = null;
+
+    const $ = (id) => document.getElementById(id);
+    const fmt = (value) => Number(value).toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+    const unitLabel = { hour: '小时', day: '天', month: '月', year: '年' };
+    const lambdaUnitLabel = { per_hour: '每小时', per_day: '每天', per_month: '每月', per_year: '每年' };
+
+    function showToast(message, tone = '') {
+      const toast = document.createElement('div');
+      toast.className = `toast ${tone}`.trim();
+      toast.textContent = message;
+      $('toastWrap').appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(6px)';
+        toast.style.transition = 'opacity .2s ease, transform .2s ease';
+        setTimeout(() => toast.remove(), 220);
+      }, 2600);
+    }
+
+    function nodeElement(id) {
+      return document.querySelector(`[data-node-id="${id}"]`);
+    }
+
+    function nodeLabel(id) {
+      return document.querySelector(`#label-${id}`);
+    }
+
+    function nodeMeta(id) {
+      return document.querySelector(`#meta-${id}`);
+    }
+
+    function summaryText(node) {
+      if (node.type === 'subprocess') {
+        return `λ=${node.lambda}`;
+      }
+      if (node.type === 'test') {
+        return `Ft=${Number(node.detectionRate).toFixed(2)}`;
+      }
+      if (node.type === 'repair') {
+        return `${node.duration}天`;
+      }
+      if (node.type === 'task' && node.moduleType === 'stage_task') {
+        return `${node.duration}天 · λ=${node.stageLambda}`;
+      }
+      if (node.type === 'task') {
+        return `${node.duration}天${node.participates ? ` · λ=${node.lambda}` : ''}`;
+      }
+      return node.summary || '';
+    }
+
+    function updateNodeVisual(id) {
+      const node = nodeData[id];
+      if (!node) return;
+      const el = nodeElement(id);
+      if (!el) return;
+      if (node.type === 'subprocess') {
+        const label = nodeLabel(id);
+        const meta = nodeMeta(id);
+        if (label) label.textContent = node.name;
+        if (meta) meta.textContent = summaryText(node);
+        return;
+      }
+      const strong = el.querySelector('strong');
+      const summary = el.querySelector('.node-summary');
+      if (strong) strong.textContent = node.name;
+      if (summary) summary.textContent = summaryText(node);
+    }
+
+    function renderParamTable() {
+      const ids = ['storage_stage', 'storage_task', 'storage_test', 'storage_repair', 'transport', 'load', 'duty_stage', 'duty_task', 'duty_test', 'duty_repair'];
+      const rows = ids
+        .map((id) => nodeData[id])
+        .filter((node) => node && !node.deleted)
+        .map((node) => {
+          let duration = '';
+          let metric = '';
+          if (node.type === 'subprocess') {
+            duration = `${node.totalDuration} 天`;
+            metric = `λ=${node.lambda}`;
+          } else if (node.type === 'test') {
+            duration = '0 天';
+            metric = `Ft=${Number(node.detectionRate).toFixed(2)}`;
+          } else if (node.type === 'repair') {
+            duration = `${node.duration} 天`;
+            metric = '修复 100%';
+          } else if (node.moduleType === 'stage_task') {
+            duration = `${node.duration} 天`;
+            metric = `λ=${node.stageLambda}`;
+          } else {
+            duration = `${node.duration} 天`;
+            metric = node.participates ? `λ=${node.lambda}` : '不参与 λ';
+          }
+          const sub = node.typeLabel || (node.type === 'test' ? '检测节点' : node.type === 'repair' ? '维修节点' : '普通任务');
+          return `<tr data-id="${node.id}" class="${selectedNodeId === node.id ? 'active' : ''}" onclick="selectNode('${node.id}', event)">
+            <td><div class="param-name">${node.name}</div><div class="param-sub">${sub}</div></td>
+            <td><span class="param-tag">${duration}</span></td>
+            <td><span class="param-tag">${metric}</span></td>
+          </tr>`;
+        });
+      $('paramTableBody').innerHTML = rows.join('');
+    }
+
+    function selectNode(id, event) {
+      if (event) event.stopPropagation();
+      const node = nodeData[id];
+      if (!node || node.deleted) return;
+      selectedNodeId = id;
+      document.querySelectorAll('.flow-node, .flow-diamond, .group-box').forEach((el) => {
+        el.classList.toggle('active', el.dataset.nodeId === id);
+      });
+      $('paramListWrap').classList.add('hidden');
+      $('inspectorBody').classList.remove('hidden');
+      $('inspectorActions').classList.remove('hidden');
+      renderParamTable();
+      renderInspector(id);
+    }
+
+    function clearSelection() {
+      selectedNodeId = null;
+      document.querySelectorAll('.flow-node, .flow-diamond, .group-box').forEach((el) => el.classList.remove('active'));
+      $('paramListWrap').classList.remove('hidden');
+      $('inspectorBody').classList.add('hidden');
+      $('inspectorActions').classList.add('hidden');
+      $('inspectorKicker').textContent = 'PROCESS INSPECTOR';
+      $('inspectorTitle').textContent = '模块参数检查列表';
+      $('inspectorSub').textContent = '点击画布模块可编辑参数，点击空白处返回列表';
+      renderParamTable();
+    }
+
+    function input(label, id, value, attrs = '') {
+      return `<div class="form-group"><label for="${id}">${label}</label><input id="${id}" value="${value ?? ''}" ${attrs} /></div>`;
+    }
+
+    function select(label, id, value, options) {
+      const opts = options.map(([val, text]) => `<option value="${val}" ${val === value ? 'selected' : ''}>${text}</option>`).join('');
+      return `<div class="form-group"><label for="${id}">${label}</label><select id="${id}">${opts}</select></div>`;
+    }
+
+    function renderInspector(id) {
+      const node = nodeData[id];
+      if (!node) return;
+      $('paramListWrap').classList.add('hidden');
+      $('inspectorBody').classList.remove('hidden');
+      $('inspectorActions').classList.remove('hidden');
+      $('inspectorKicker').textContent = 'NODE INSPECTOR';
+      $('inspectorTitle').textContent = node.name;
+      $('inspectorSub').textContent = node.typeLabel || '节点属性';
+      $('nodeTypeBadge').textContent = node.typeLabel || node.type;
+      $('nodeIdText').textContent = `node_id: ${node.id}`;
+
+      let fields = input('节点名称', 'fieldName', node.name);
+      fields += `<div class="form-group"><label>节点类型</label><input value="${node.typeLabel || node.type}" disabled /></div>`;
+
+      if (node.type === 'subprocess') {
+        fields += `<div class="form-row-2">
+          ${input('子流程总时长', 'fieldTotalDuration', node.totalDuration, 'type="number" min="1" step="1"')}
+          <div class="form-group"><label>时间单位</label><input value="天" disabled /></div>
+        </div>`;
+        fields += input('阶段故障率 λ', 'fieldLambda', node.lambda, 'type="number" min="0" step="0.0001"');
+        fields += select('λ 单位', 'fieldLambdaUnit', node.lambdaUnit, [['per_hour', '每小时'], ['per_day', '每天'], ['per_month', '每月'], ['per_year', '每年']]);
+        fields += input('阶段主任务 stage_task_id', 'fieldStageTask', node.stageTask, 'readonly');
+        fields += `<div class="form-hint">对应字段：<span class="code-hint">subflow.total_duration</span> <span class="code-hint">lambda</span> <span class="code-hint">lambda_unit</span> <span class="code-hint">stage_task_id</span></div>`;
+      } else if (node.type === 'task' && node.moduleType === 'stage_task') {
+        fields += input('单次任务时长', 'fieldDuration', node.duration, 'type="number" min="0.1" step="0.1"');
+        fields += `<div class="notice good">阶段主任务的可靠性与所属阶段共享，故障率由子流程的 <span class="code-hint">stage</span> 配置提供。</div>`;
+        fields += input('所属阶段 λ（只读）', 'fieldStageLambda', node.stageLambda, 'readonly');
+      } else if (node.type === 'test') {
+        fields += `<div class="form-group"><label for="fieldFt">检测概率 Ft（0 ~ 1）</label><input id="fieldFt" type="number" min="0" max="1" step="0.01" value="${node.detectionRate}" /></div>`;
+        fields += `<div class="form-group"><label>检测耗时</label><input value="0（固定，零耗时）" disabled /></div>`;
+        fields += `<div class="notice good">检测节点不提供耗时输入项，保持零耗时的既定设计。对应字段：<span class="code-hint">detection_rate</span> <span class="code-hint">test_time = 0</span></div>`;
+      } else if (node.type === 'repair') {
+        fields += input('维修持续时间', 'fieldDuration', node.duration, 'type="number" min="0.1" step="0.1"');
+        fields += `<div class="notice warn">维修耗时推进仿真时间并计入子流程总时长，但不计入阶段有效暴露时间；维修完成后暴露时间清零。</div>`;
+      } else if (node.type === 'task') {
+        fields += input('持续时间', 'fieldDuration', node.duration, 'type="number" min="0.1" step="0.1"');
+        fields += `<div class="form-group"><label>可靠性配置</label><div class="checkbox-row"><input id="fieldParticipates" type="checkbox" ${node.participates ? 'checked' : ''} /><label for="fieldParticipates">参与指数故障抽样</label></div></div>`;
+        fields += `<div id="lambdaGroup" class="${node.participates ? '' : 'hidden'}">${input('故障率 λ', 'fieldLambda', node.lambda ?? '', 'type="number" min="0" step="0.0001"')}${select('λ 单位', 'fieldLambdaUnit', node.lambdaUnit, [['per_hour', '每小时'], ['per_day', '每天'], ['per_month', '每月'], ['per_year', '每年']])}</div>`;
+        fields += `<div class="form-hint">普通任务默认不参与可靠性抽样。对应字段：<span class="code-hint">duration</span> <span class="code-hint">participates</span> <span class="code-hint">lambda</span></div>`;
+      } else {
+        fields += `<div class="notice">该节点不显示业务说明、状态、outcomes、on_enter 或 on_complete 输入项，也不提供无关的可靠性参数。</div>`;
+      }
+
+      $('inspectorFields').innerHTML = fields;
+      const participates = $('fieldParticipates');
+      if (participates) {
+        participates.addEventListener('change', () => {
+          $('lambdaGroup').classList.toggle('hidden', !participates.checked);
+        });
+      }
+    }
+
+    function applyNode() {
+      const id = selectedNodeId;
+      const node = nodeData[id];
+      if (!node) return;
+      const name = $('fieldName')?.value.trim();
+      if (!name) { showToast('节点名称不能为空。', 'bad'); return; }
+
+      if (node.type === 'subprocess') {
+        const total = Number($('fieldTotalDuration')?.value);
+        const lambda = Number($('fieldLambda')?.value);
+        if (!Number.isFinite(total) || total <= 0) { showToast('子流程总时长必须大于 0。', 'bad'); return; }
+        if (!Number.isFinite(lambda) || lambda < 0) { showToast('故障率 λ 必须大于或等于 0。', 'bad'); return; }
+        node.name = name;
+        node.totalDuration = total;
+        node.lambda = lambda;
+        node.lambdaUnit = $('fieldLambdaUnit')?.value || node.lambdaUnit;
+      } else if (node.type === 'task' && node.moduleType === 'stage_task') {
+        const duration = Number($('fieldDuration')?.value);
+        if (!Number.isFinite(duration) || duration <= 0) { showToast('任务时长必须大于 0。', 'bad'); return; }
+        node.name = name;
+        node.duration = duration;
+      } else if (node.type === 'test') {
+        const ft = Number($('fieldFt')?.value);
+        if (!Number.isFinite(ft) || ft < 0 || ft > 1) { showToast('检测概率 Ft 必须在 0 到 1 之间。', 'bad'); return; }
+        node.name = name;
+        node.detectionRate = ft;
+        node.testTime = 0;
+      } else if (node.type === 'repair') {
+        const duration = Number($('fieldDuration')?.value);
+        if (!Number.isFinite(duration) || duration <= 0) { showToast('维修持续时间必须大于 0。', 'bad'); return; }
+        node.name = name;
+        node.duration = duration;
+      } else if (node.type === 'task') {
+        const duration = Number($('fieldDuration')?.value);
+        if (!Number.isFinite(duration) || duration <= 0) { showToast('持续时间必须大于 0。', 'bad'); return; }
+        const participates = Boolean($('fieldParticipates')?.checked);
+        const lambdaText = $('fieldLambda')?.value;
+        const lambda = participates ? Number(lambdaText) : (node.lambda ?? null);
+        if (participates && (!Number.isFinite(lambda) || lambda < 0)) { showToast('参与可靠性抽样时，λ 必须大于或等于 0。', 'bad'); return; }
+        node.name = name;
+        node.duration = duration;
+        node.participates = participates;
+        node.lambda = lambda;
+        node.lambdaUnit = $('fieldLambdaUnit')?.value || node.lambdaUnit;
+      } else {
+        node.name = name;
+      }
+
+      node.summary = summaryText(node);
+      updateNodeVisual(id);
+      renderParamTable();
+      renderInspector(id);
+      showToast('已应用节点修改（原型演示）。', 'good');
+    }
+
+    function openDeleteModal() {
+      if (!selectedNodeId || !nodeData[selectedNodeId]) return;
+      pendingDeleteId = selectedNodeId;
+      $('deleteModalText').textContent = `确认在原型中删除「${nodeData[selectedNodeId].name}」吗？此操作不会修改任何项目文件。`;
+      $('deleteModal').classList.remove('hidden');
+    }
+
+    function closeDeleteModal() {
+      pendingDeleteId = null;
+      $('deleteModal').classList.add('hidden');
+    }
+
+    function confirmDelete() {
+      const id = pendingDeleteId;
+      if (!id || !nodeData[id]) { closeDeleteModal(); return; }
+      const node = nodeData[id];
+      const ids = [id, ...(node.type === 'subprocess' ? Object.values(nodeData).filter((item) => item.parent === id).map((item) => item.id) : [])];
+      ids.forEach((itemId) => {
+        nodeData[itemId].deleted = true;
+        const el = nodeElement(itemId);
+        if (el) el.classList.add('deleted');
+      });
+      closeDeleteModal();
+      clearSelection();
+      showToast(`已模拟删除「${node.name}」，画布保持原型展示状态。`, 'bad');
+    }
+
+    function parseTarget(value) {
+      const text = String(value ?? '').trim();
+      if (!text) return { value: null, error: '' };
+      const numeric = Number(text);
+      if (!Number.isFinite(numeric)) return { value: null, error: '必须是数值' };
+      if (numeric < 0 || numeric > 1) return { value: null, error: '必须在 0 到 1 之间' };
+      return { value: numeric, error: '' };
+    }
+
+    function validateProject(showResult = false) {
+      const name = $('projectName').value.trim();
+      const desc = $('projectDescription').value.trim();
+      const missile = Number($('missileCount').value);
+      const rel = parseTarget($('reliabilityTarget').value);
+      const ready = parseTarget($('readinessTarget').value);
+      const errors = { projectName: '', projectDescription: '', missileCount: '', reliabilityTarget: '', readinessTarget: '' };
+
+      if (!name) errors.projectName = '项目名称必填';
+      if (!desc) errors.projectDescription = '项目描述必填';
+      if (!Number.isInteger(missile) || missile < 1) errors.missileCount = '导弹总数量必须是大于等于 1 的整数';
+      if (rel.error) errors.reliabilityTarget = `目标值${rel.error}`;
+      if (ready.error) errors.readinessTarget = `目标值${ready.error}`;
+      if (!rel.value && !ready.value && !rel.error && !ready.error) {
+        errors.reliabilityTarget = '至少填写一个目标值';
+        errors.readinessTarget = '至少填写一个目标值';
+      }
+
+      Object.entries(errors).forEach(([key, message]) => {
+        const el = $(`error-${key}`);
+        if (el) el.textContent = message;
+        const field = $(key);
+        if (field) field.setAttribute('aria-invalid', message ? 'true' : 'false');
+      });
+
+      const valid = Object.values(errors).every((message) => !message);
+      const status = $('projectStatus');
+      if (valid) {
+        status.className = 'pill good';
+        status.innerHTML = '<span class="dot"></span>参数校验通过';
+        if (showResult) showToast('项目参数校验通过。', 'good');
+      } else {
+        status.className = 'pill bad';
+        status.innerHTML = '<span class="dot"></span>参数待补全';
+        if (showResult) showToast('请先修正项目参数。', 'bad');
+      }
+      return valid;
+    }
+
+    function appendMessage(text, role) {
+      const wrap = document.createElement('div');
+      wrap.className = `message ${role}`;
+      const avatar = document.createElement('div');
+      avatar.className = 'avatar';
+      avatar.textContent = role === 'user' ? 'ME' : 'AG';
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      const meta = document.createElement('span');
+      meta.className = 'meta';
+      meta.textContent = role === 'user' ? 'You' : 'Agent';
+      const content = document.createElement('div');
+      content.textContent = text;
+      bubble.appendChild(meta);
+      bubble.appendChild(content);
+      wrap.appendChild(avatar);
+      wrap.appendChild(bubble);
+      $('agentMessages').appendChild(wrap);
+      $('agentMessages').scrollTop = $('agentMessages').scrollHeight;
+    }
+
+    function sendAgentMessage() {
+      const input = $('agentInput');
+      const text = input.value.trim();
+      if (!text) { showToast('请先输入需求内容。', 'bad'); return; }
+      appendMessage(text, 'user');
+      input.value = '';
+      setTimeout(() => {
+        appendMessage('已收到。当前是 HTML 原型，仅演示对话交互，不会调用真实 Agent，也不会修改项目文件。', 'agent');
+      }, 350);
+    }
+
+    function useTemplate() {
+      $('agentInput').value = '请把贮存子流程总时长调整为 45 天，贮存阶段故障率 λ 调整为 0.003；保持检测零耗时和维修完成后进入检测节点的现有流程。';
+      $('agentInput').focus();
+    }
+
+    let simulationPanelOpen = false;
+
+    function setSimulationPanel(open) {
+      simulationPanelOpen = Boolean(open);
+      $('simulationPanel').classList.toggle('hidden', !simulationPanelOpen);
+      const button = $('simulationPanelBtn');
+      button.classList.toggle('primary', simulationPanelOpen);
+      button.textContent = simulationPanelOpen ? '仿真面板已打开' : '仿真面板';
+      if (simulationPanelOpen) $('simulationPanel').scrollTop = 0;
+    }
+
+    // Event bindings
+    $('simulationPanelBtn').addEventListener('click', () => setSimulationPanel(!simulationPanelOpen));
+    $('closeSimulationBtn').addEventListener('click', () => setSimulationPanel(false));
+    $('runSimulationBtn').addEventListener('click', () => {
+      setSimulationPanel(true);
+      showToast('原型演示：已打开仿真面板，展示两项示例指标。', 'good');
+    });
+    $('saveVersionBtn').addEventListener('click', () => showToast('原型演示：保存新版本按钮，不写入后端。', 'good'));
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && simulationPanelOpen) setSimulationPanel(false);
+    });
+    $('validateProjectBtn').addEventListener('click', () => validateProject(true));
+    ['projectName', 'projectDescription', 'missileCount', 'reliabilityTarget', 'readinessTarget'].forEach((id) => {
+      $(id).addEventListener('input', () => validateProject(false));
+    });
+    $('applyNodeBtn').addEventListener('click', applyNode);
+    $('deleteNodeBtn').addEventListener('click', openDeleteModal);
+    $('cancelDeleteBtn').addEventListener('click', closeDeleteModal);
+    $('confirmDeleteBtn').addEventListener('click', confirmDelete);
+    $('deleteModal').addEventListener('click', (event) => {
+      if (event.target === $('deleteModal')) closeDeleteModal();
+    });
+    $('sendBtn').addEventListener('click', sendAgentMessage);
+    $('templateBtn').addEventListener('click', useTemplate);
+    $('agentInput').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        sendAgentMessage();
+      }
+    });
+    $('canvasViewport').addEventListener('click', (event) => {
+      if (!event.target.closest('.flow-node, .flow-diamond, .group-box')) clearSelection();
+    });
+
+    // Initial state
+    validateProject(false);
+    clearSelection();
+    setSimulationPanel(false);
+  </script>
+</body>
+</html>

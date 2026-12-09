@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Reliability Flow Agent - 嵌套流程图预览</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --good-bg: #dcfce7;
+      --good-text: #166534;
+      --radius: 10px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      font-size: 13px;
+    }
+
+    /* 顶部 Header */
+    .app-header {
+      height: 50px;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+
+    .identity { display: flex; align-items: center; gap: 10px; }
+    .logo {
+      width: 32px; height: 32px; border-radius: 8px;
+      background: #1e293b; color: #fff; font-weight: 700; font-size: 13px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .identity strong { display: block; font-size: 14px; }
+    .identity span { font-size: 11px; color: var(--muted); }
+
+    .header-meta { display: flex; gap: 8px; }
+    .pill {
+      font-size: 11px; padding: 3px 10px; border-radius: 999px;
+      background: #f1f5f9; color: #475569; border: 1px solid var(--border);
+    }
+    .pill.good { background: var(--good-bg); color: var(--good-text); border-color: #bbf7d0; }
+
+    /* 三栏主体 */
+    .workspace {
+      flex: 1;
+      display: flex;
+      gap: 10px;
+      padding: 10px;
+      min-height: 0;
+    }
+
+    /* 左侧：Agent 面板 + 流程库 */
+    .agent-panel {
+      width: 270px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .agent-head {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .ai-badge {
+      width: 28px; height: 28px; border-radius: 8px;
+      background: #eff6ff; color: var(--primary); font-weight: 700; font-size: 12px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .agent-head strong { font-size: 13px; display: block; }
+    .agent-head span { font-size: 11px; color: var(--muted); }
+
+    .agent-body {
+      flex: 1;
+      padding: 10px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      background: #f8fafc;
+    }
+
+    .agent-msg {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: #334155;
+    }
+    .agent-msg small { display: block; color: var(--muted); font-size: 10px; margin-bottom: 3px; }
+
+    .agent-input {
+      padding: 10px;
+      border-top: 1px solid var(--border);
+      background: var(--card);
+    }
+    .agent-input textarea {
+      width: 100%; height: 50px; resize: none;
+      border: 1px solid var(--border); border-radius: 6px;
+      padding: 6px 8px; font-size: 12px; font-family: inherit;
+    }
+    .agent-input-actions {
+      display: flex; justify-content: space-between; align-items: center; margin-top: 6px;
+    }
+
+    .process-lib {
+      border-top: 1px solid var(--border);
+      padding: 10px;
+      background: var(--card);
+      max-height: 140px;
+      overflow-y: auto;
+    }
+    .process-lib-head {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; font-weight: 600; margin-bottom: 8px;
+    }
+    .process-item {
+      padding: 8px; border-radius: 6px; border: 1px solid var(--primary);
+      background: var(--primary-soft); font-size: 12px;
+    }
+    .process-item strong { display: block; margin-bottom: 2px; }
+    .process-item span { font-size: 11px; color: var(--muted); }
+
+    /* 中间栏：ProjectPanel + 扩大后的固定画布 */
+    .canvas-column {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .project-panel {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      background: #ffffff;
+      flex-shrink: 0;
+    }
+
+    .project-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+
+    .project-kicker { font-size: 10px; color: var(--primary); font-weight: 600; }
+    .project-title { font-size: 15px; font-weight: 700; margin: 2px 0; }
+    .project-desc { font-size: 11px; color: var(--muted); }
+
+    .project-actions {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end;
+    }
+
+    .project-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+    .field input, .field select {
+      width: 100%; height: 28px; padding: 0 8px;
+      border: 1px solid var(--border); border-radius: 6px;
+      font-size: 12px; background: #fff; color: var(--text);
+    }
+
+    .btn {
+      height: 28px; padding: 0 11px; border-radius: 6px;
+      font-size: 12px; font-weight: 500; cursor: pointer;
+      border: 1px solid var(--border); background: #fff; color: var(--text);
+    }
+    .btn:hover { background: #f8fafc; }
+    .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn-primary:hover { background: var(--primary-hover); }
+
+    /* 固定画布区域 */
+    .canvas-card {
+      flex: 1;
+      position: relative;
+      background-color: #f8fafc;
+      background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+      background-size: 18px 18px;
+      overflow: auto;
+      user-select: none;
+      padding: 24px;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+
+    .canvas-lock-tip {
+      position: fixed;
+      top: 165px;
+      left: 300px;
+      z-index: 10;
+      background: rgba(255,255,255,0.94);
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      color: var(--muted);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+    }
+
+    /* 精确还原手绘图的画布容器 */
+    .flow-stage {
+      position: relative;
+      width: 560px;
+      height: 1020px;
+      flex-shrink: 0;
+    }
+
+    .flow-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    /* 嵌套块容器 */
+    .group-box {
+      position: absolute;
+      border: 2px dashed #64748b;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.55);
+    }
+    .group-label {
+      position: absolute;
+      top: -11px;
+      left: 14px;
+      background: #f8fafc;
+      padding: 0 8px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #334155;
+    }
+
+    /* 可点击节点 */
+    .node {
+      position: absolute;
+      width: 120px;
+      height: 44px;
+      background: #fff;
+      border: 2px solid #cbd5e1;
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: transform 0.12s, border-color 0.12s, box-shadow 0.12s;
+      box-shadow: 0 2px 5px rgba(15,23,42,0.05);
+    }
+    .node:hover {
+      transform: translateY(-2px);
+      border-color: #93c5fd;
+      box-shadow: 0 4px 10px rgba(37,99,235,0.12);
+    }
+    .node.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      box-shadow: 0 0 0 3px rgba(37,99,235,0.18);
+    }
+    .node strong { font-size: 13px; color: var(--text); }
+    .node span { font-size: 10px; color: var(--muted); }
+
+    /* 菱形判断节点 */
+    .node-diamond {
+      position: absolute;
+      width: 110px;
+      height: 44px;
+      background: #fffbeb;
+      border: 2px solid #f59e0b;
+      border-radius: 22px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 600;
+      color: #92400e;
+      cursor: pointer;
+      transition: transform 0.12s, box-shadow 0.12s;
+    }
+    .node-diamond:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 4px 10px rgba(245,158,11,0.2);
+    }
+    .node-diamond.active {
+      box-shadow: 0 0 0 3px rgba(245,158,11,0.28);
+    }
+
+    .canvas-footer {
+      height: 28px; padding: 0 14px; border-top: 1px solid var(--border);
+      background: #fff; display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; color: var(--good-text); flex-shrink: 0;
+    }
+
+    /* 右侧：模块参数检查列表 */
+    .inspector-panel {
+      width: 330px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .inspector-head { padding: 12px 14px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: flex-start; }
+    .inspector-head .kicker { font-size: 10px; color: var(--primary); font-weight: 600; }
+    .inspector-head h3 { font-size: 14px; font-weight: 700; margin-top: 2px; }
+    .inspector-head span { font-size: 11px; color: var(--muted); }
+
+    /* 节点编辑态样式（对应截图 NODE INSPECTOR） */
+    .node-editor {
+      flex: 1;
+      display: none;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 12px 14px;
+      gap: 12px;
+    }
+    .node-editor.show { display: flex; }
+    .param-list-wrap.hide { display: none; }
+
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: #f1f5f9;
+      padding: 3px;
+      border-radius: 8px;
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      padding: 6px 0;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: #fff;
+      color: var(--primary);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+    }
+
+    .form-group { display: flex; flex-direction: column; gap: 4px; }
+    .form-group label { font-size: 11px; font-weight: 600; color: var(--text); }
+    .form-group input, .form-group select, .form-group textarea {
+      width: 100%; padding: 6px 8px; border: 1px solid var(--border);
+      border-radius: 6px; font-size: 12px; font-family: inherit;
+    }
+    .form-group textarea { height: 64px; resize: vertical; }
+    .form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .editor-actions { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
+    .btn-danger-outline {
+      height: 30px; border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer;
+      border: 1px solid #fecaca; background: #fff5f5; color: #dc2626;
+    }
+
+    .param-list-wrap { flex: 1; overflow-y: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    thead th {
+      position: sticky; top: 0; background: #f8fafc; color: var(--muted);
+      font-weight: 600; text-align: left; padding: 8px 10px;
+      border-bottom: 1px solid var(--border); font-size: 11px;
+    }
+    tbody tr { border-bottom: 1px solid #f1f5f9; cursor: pointer; }
+    tbody tr:hover { background: #f8fafc; }
+    tbody tr.active { background: var(--primary-soft); }
+    tbody td { padding: 8px 10px; vertical-align: top; }
+    .td-name { font-weight: 600; }
+    .td-sub { font-size: 10px; color: var(--muted); }
+    .param-tag {
+      display: inline-block; font-family: ui-monospace, monospace; font-size: 11px;
+      background: #f1f5f9; padding: 2px 5px; border-radius: 4px;
+    }
+    tr.active .param-tag { background: #dbeafe; color: #1e40af; }
+  </style>
+</head>
+<body>
+
+  <header class="app-header">
+    <div class="identity">
+      <div class="logo">RF</div>
+      <div>
+        <strong>Reliability Flow Agent</strong>
+        <span>通用流程建模与设备可靠性仿真 · Phase 4B</span>
+      </div>
+    </div>
+    <div class="header-meta">
+      <span class="pill good">离线仿真可用</span>
+      <span class="pill">LLM 未启用</span>
+      <span class="pill">Process IR 单源</span>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <!-- 左侧：Agent 对话框 -->
+    <aside class="agent-panel">
+      <div class="agent-head">
+        <div class="ai-badge">AI</div>
+        <div>
+          <strong>流程建模 Agent</strong>
+          <span>● 已连接</span>
+        </div>
+      </div>
+      <div class="agent-body">
+        <div class="agent-msg">
+          <small>AGENT</small>
+          已按你的手绘结构生成嵌套流程图：包含【贮存嵌套】、中间【运输-测试-装舰-测试-下舰维修】以及底部的【值班嵌套】。
+        </div>
+        <div class="agent-msg">
+          <small>AGENT</small>
+          画布已锁定，点击任意模块即可在右侧检查对应参数。
+        </div>
+      </div>
+      <div class="agent-input">
+        <textarea placeholder="输入流程修改需求..."></textarea>
+        <div class="agent-input-actions">
+          <button class="btn" style="height:24px;font-size:11px;">使用模板</button>
+          <button class="btn btn-primary" style="height:24px;font-size:11px;">发送</button>
+        </div>
+      </div>
+      <div class="process-lib">
+        <div class="process-lib-head">
+          <span>流程库</span>
+          <button class="btn" style="height:22px;padding:0 6px;font-size:11px;">新建流程</button>
+        </div>
+        <div class="process-item">
+          <strong>装备贮存-运输-装舰-值班流程</strong>
+          <span>v4 · 含 2 个嵌套块</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 中间：ProjectPanel + 固定画布 -->
+    <main class="canvas-column">
+      <section class="project-panel">
+        <div class="project-top">
+          <div>
+            <div class="project-kicker">PROJECT PARAMETERS</div>
+            <div class="project-title">项目基本信息与仿真目标</div>
+            <div class="project-desc">仿真总时长按当前时间单位直接计时。</div>
+          </div>
+          <div class="project-actions">
+            <span class="pill good">项目参数完整</span>
+            <button class="btn">收起参数</button>
+            <button class="btn" onclick="alert('保存新版本')">保存新版本</button>
+            <button class="btn" onclick="alert('打开仿真面板')">仿真面板</button>
+            <button class="btn btn-primary" onclick="alert('运行仿真')">运行仿真</button>
+          </div>
+        </div>
+        <div class="project-grid">
+          <div class="field"><label>项目名称 *</label><input type="text" value="装备贮存-运输-装舰-值班流程" /></div>
+          <div class="field"><label>可靠度目标值</label><input type="text" value="0.8" /></div>
+          <div class="field"><label>仿真单位 *</label><select><option>天</option><option>年</option></select></div>
+          <div class="field"><label>仿真总时间 *</label><input type="text" value="100" /></div>
+          <div class="field"><label>导弹总数 *</label><input type="text" value="100" /></div>
+        </div>
+      </section>
+
+      <div class="canvas-card" onclick="clearSelection(event)">
+        <div class="canvas-lock-tip">🔒 画布已固定 · 点击模块编辑参数，点击空白处返回检查列表</div>
+
+        <div class="flow-stage">
+          <!-- 连线 SVG -->
+          <svg class="flow-svg" viewBox="0 0 560 1020">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+              </marker>
+            </defs>
+
+            <!-- 1. 贮存嵌套内部连线 -->
+            <line x1="220" y1="84" x2="220" y2="104" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="220" y1="148" x2="220" y2="168" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <!-- 否 -> 回到贮存 (左侧回环) -->
+            <polyline points="220,212 220,235 120,235 120,62 158,62" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <text x="195" y="228" font-size="11" fill="#64748b">否</text>
+            <!-- 是 -> 维修 -> 回到贮存 -->
+            <line x1="275" y1="190" x2="328" y2="190" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <text x="295" y="183" font-size="11" fill="#64748b">是</text>
+            <polyline points="390,168 390,62 282,62" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+
+            <!-- 离开贮存嵌套 -> 运输1 -->
+            <line x1="220" y1="255" x2="220" y2="288" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+
+            <!-- 2. 运输1 -> 测试1 -> 是否故障1 -->
+            <line x1="220" y1="334" x2="220" y2="354" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="220" y1="400" x2="220" y2="420" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <!-- 是 -> 维修1 -> 回到测试1 -->
+            <line x1="275" y1="442" x2="328" y2="442" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <text x="295" y="435" font-size="11" fill="#64748b">是</text>
+            <polyline points="390,420 390,378 282,378" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <!-- 否 -> 运输2 -->
+            <line x1="220" y1="464" x2="220" y2="494" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <text x="226" y="484" font-size="11" fill="#64748b">否</text>
+
+            <!-- 3. 运输2 -> 装舰 -> 测试2 -> 是否故障2 -->
+            <line x1="220" y1="540" x2="220" y2="560" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="220" y1="606" x2="220" y2="626" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="220" y1="672" x2="220" y2="692" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <!-- 是 -> 下舰 -> 维修2 -> 回到测试2 -->
+            <line x1="275" y1="714" x2="318" y2="714" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <text x="290" y="707" font-size="11" fill="#64748b">是</text>
+            <polyline points="440,714 480,714 480,680" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <polyline points="480,636 480,648" fill="none" stroke="#64748b" stroke-width="1.6" />
+            <polyline points="420,650 282,650" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+
+            <!-- 否 -> 值班嵌套 -->
+            <line x1="220" y1="736" x2="220" y2="788" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <text x="226" y="758" font-size="11" fill="#64748b">否</text>
+
+            <!-- 4. 值班嵌套内部连线 -->
+            <line x1="220" y1="834" x2="220" y2="854" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="220" y1="900" x2="220" y2="920" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <!-- 否 -> 回到值班 -->
+            <polyline points="220,964 220,985 120,985 120,812 158,812" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <text x="195" y="978" font-size="11" fill="#64748b">否</text>
+            <!-- 是 -> 维修3 -> 回到值班 -->
+            <line x1="275" y1="942" x2="328" y2="942" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+            <text x="295" y="935" font-size="11" fill="#64748b">是</text>
+            <polyline points="390,920 390,812 282,812" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" />
+          </svg>
+
+          <!-- 1. 贮存嵌套 -->
+          <div class="group-box" style="left:80px; top:16px; width:390px; height:238px;">
+            <div class="group-label">贮存嵌套</div>
+          </div>
+          <div class="node active" data-id="storage" style="left:160px; top:40px;" onclick="selectModule('storage')">
+            <strong>贮存</strong><span>30天 · λ=0.0045</span>
+          </div>
+          <div class="node" data-id="storage_test" style="left:160px; top:105px;" onclick="selectModule('storage_test')">
+            <strong>测试</strong><span>1天 · Ft=0.95</span>
+          </div>
+          <div class="node-diamond" data-id="storage_check" style="left:165px; top:168px;" onclick="selectModule('storage_check')">是否故障</div>
+          <div class="node" data-id="storage_repair" style="left:330px; top:168px;" onclick="selectModule('storage_repair')">
+            <strong>维修</strong><span>耗时 3天</span>
+          </div>
+
+          <!-- 2. 运输1 & 测试1 -->
+          <div class="node" data-id="trans1" style="left:160px; top:290px;" onclick="selectModule('trans1')">
+            <strong>运输</strong><span>2天 · λ=0.008</span>
+          </div>
+          <div class="node" data-id="test1" style="left:160px; top:356px;" onclick="selectModule('test1')">
+            <strong>测试</strong><span>1天 · Ft=0.95</span>
+          </div>
+          <div class="node-diamond" data-id="check1" style="left:165px; top:420px;" onclick="selectModule('check1')">是否故障</div>
+          <div class="node" data-id="repair1" style="left:330px; top:420px;" onclick="selectModule('repair1')">
+            <strong>维修</strong><span>耗时 3天</span>
+          </div>
+
+          <!-- 3. 运输2 -> 装舰 -> 测试2 -> 下舰/维修 -->
+          <div class="node" data-id="trans2" style="left:160px; top:496px;" onclick="selectModule('trans2')">
+            <strong>运输</strong><span>2天 · λ=0.008</span>
+          </div>
+          <div class="node" data-id="load" style="left:160px; top:562px;" onclick="selectModule('load')">
+            <strong>装舰</strong><span>1天 · λ=0.005</span>
+          </div>
+          <div class="node" data-id="test2" style="left:160px; top:628px;" onclick="selectModule('test2')">
+            <strong>测试</strong><span>1天 · Ft=0.95</span>
+          </div>
+          <div class="node-diamond" data-id="check2" style="left:165px; top:692px;" onclick="selectModule('check2')">是否故障</div>
+          <div class="node" data-id="unload" style="left:320px; top:692px;" onclick="selectModule('unload')">
+            <strong>下舰</strong><span>耗时 1天</span>
+          </div>
+          <div class="node" data-id="repair2" style="left:420px; top:634px;" onclick="selectModule('repair2')">
+            <strong>维修</strong><span>耗时 3天</span>
+          </div>
+
+          <!-- 4. 值班嵌套 -->
+          <div class="group-box" style="left:80px; top:766px; width:390px; height:238px;">
+            <div class="group-label">值班嵌套</div>
+          </div>
+          <div class="node" data-id="duty" style="left:160px; top:790px;" onclick="selectModule('duty')">
+            <strong>值班</strong><span>60天 · λ=0.006</span>
+          </div>
+          <div class="node" data-id="duty_test" style="left:160px; top:855px;" onclick="selectModule('duty_test')">
+            <strong>测试</strong><span>1天 · Ft=0.95</span>
+          </div>
+          <div class="node-diamond" data-id="duty_check" style="left:165px; top:920px;" onclick="selectModule('duty_check')">是否故障</div>
+          <div class="node" data-id="duty_repair" style="left:330px; top:920px;" onclick="selectModule('duty_repair')">
+            <strong>维修</strong><span>耗时 3天</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="canvas-footer">
+        <span>● 校验通过</span>
+        <span style="color:var(--muted);">展开查看校验问题</span>
+      </div>
+    </main>
+
+    <!-- 右侧：默认显示“模块参数检查列表”，选中模块时切换为“NODE INSPECTOR 编辑界面” -->
+    <aside class="inspector-panel">
+      <div class="inspector-head">
+        <div>
+          <div class="kicker" id="inspectorKicker">PROCESS INSPECTOR</div>
+          <h3 id="inspectorTitle">模块参数检查列表</h3>
+          <span id="inspectorSub">点击画布模块可编辑参数，点击空白处返回列表</span>
+        </div>
+        <button class="btn" id="backToListBtn" style="display:none;height:24px;padding:0 8px;font-size:11px;" onclick="showParamList()">返回列表</button>
+      </div>
+
+      <!-- 1. 模块参数检查列表 -->
+      <div class="param-list-wrap" id="paramListWrap">
+        <table>
+          <thead>
+            <tr><th>模块名称</th><th>时长</th><th>故障率 / 检测率</th></tr>
+          </thead>
+          <tbody id="paramTableBody">
+            <tr class="active" data-id="storage" onclick="selectModule('storage')">
+              <td><div class="td-name">贮存</div><div class="td-sub">贮存嵌套 · 阶段</div></td>
+              <td><span class="param-tag">30 天</span></td>
+              <td><span class="param-tag">λ=0.0045</span></td>
+            </tr>
+            <tr data-id="storage_test" onclick="selectModule('storage_test')">
+              <td><div class="td-name">测试 (贮存)</div><div class="td-sub">贮存嵌套 · 检测</div></td>
+              <td><span class="param-tag">1 天</span></td>
+              <td><span class="param-tag">Ft=0.95</span></td>
+            </tr>
+            <tr data-id="storage_repair" onclick="selectModule('storage_repair')">
+              <td><div class="td-name">维修 (贮存)</div><div class="td-sub">贮存嵌套 · 维修</div></td>
+              <td><span class="param-tag">3 天</span></td>
+              <td><span class="param-tag">修复 100%</span></td>
+            </tr>
+            <tr data-id="trans1" onclick="selectModule('trans1')">
+              <td><div class="td-name">运输 (一)</div><div class="td-sub">主流程 · 阶段</div></td>
+              <td><span class="param-tag">2 天</span></td>
+              <td><span class="param-tag">λ=0.0080</span></td>
+            </tr>
+            <tr data-id="test1" onclick="selectModule('test1')">
+              <td><div class="td-name">测试 (一)</div><div class="td-sub">主流程 · 检测</div></td>
+              <td><span class="param-tag">1 天</span></td>
+              <td><span class="param-tag">Ft=0.95</span></td>
+            </tr>
+            <tr data-id="trans2" onclick="selectModule('trans2')">
+              <td><div class="td-name">运输 (二)</div><div class="td-sub">主流程 · 阶段</div></td>
+              <td><span class="param-tag">2 天</span></td>
+              <td><span class="param-tag">λ=0.0080</span></td>
+            </tr>
+            <tr data-id="load" onclick="selectModule('load')">
+              <td><div class="td-name">装舰</div><div class="td-sub">主流程 · 阶段</div></td>
+              <td><span class="param-tag">1 天</span></td>
+              <td><span class="param-tag">λ=0.0050</span></td>
+            </tr>
+            <tr data-id="test2" onclick="selectModule('test2')">
+              <td><div class="td-name">测试 (二)</div><div class="td-sub">主流程 · 检测</div></td>
+              <td><span class="param-tag">1 天</span></td>
+              <td><span class="param-tag">Ft=0.95</span></td>
+            </tr>
+            <tr data-id="unload" onclick="selectModule('unload')">
+              <td><div class="td-name">下舰</div><div class="td-sub">故障分支 · 任务</div></td>
+              <td><span class="param-tag">1 天</span></td>
+              <td><span class="param-tag">-</span></td>
+            </tr>
+            <tr data-id="duty" onclick="selectModule('duty')">
+              <td><div class="td-name">值班</div><div class="td-sub">值班嵌套 · 阶段</div></td>
+              <td><span class="param-tag">60 天</span></td>
+              <td><span class="param-tag">λ=0.0060</span></td>
+            </tr>
+            <tr data-id="duty_test" onclick="selectModule('duty_test')">
+              <td><div class="td-name">测试 (值班)</div><div class="td-sub">值班嵌套 · 检测</div></td>
+              <td><span class="param-tag">1 天</span></td>
+              <td><span class="param-tag">Ft=0.95</span></td>
+            </tr>
+            <tr data-id="duty_repair" onclick="selectModule('duty_repair')">
+              <td><div class="td-name">维修 (值班)</div><div class="td-sub">值班嵌套 · 维修</div></td>
+              <td><span class="param-tag">3 天</span></td>
+              <td><span class="param-tag">修复 100%</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 2. 选中模块时的参数编辑界面 (NODE INSPECTOR) -->
+      <div class="node-editor" id="nodeEditor">
+        <div class="tabs">
+          <button class="tab-btn active" id="tabBizBtn" onclick="switchTab('biz')">业务属性</button>
+          <button class="tab-btn" id="tabRelBtn" onclick="switchTab('rel')">可靠性</button>
+        </div>
+
+        <div id="tabBizContent" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="form-group">
+            <label>名称</label>
+            <input type="text" id="editName" value="贮存" />
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>节点类型</label>
+              <select id="editType">
+                <option>阶段任务 (task)</option>
+                <option>检测节点 (test)</option>
+                <option>维修节点 (repair)</option>
+                <option>嵌套流程块 (subprocess)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>持续时间 (天)</label>
+              <input type="text" id="editDuration" value="30" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label>业务说明</label>
+            <textarea id="editDesc">装备在贮存阶段的暴露与定期检测。</textarea>
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>进入时状态</label>
+              <select><option>未指定</option><option>贮存中</option><option>值班中</option></select>
+            </div>
+            <div class="form-group">
+              <label>完成时状态</label>
+              <select><option>未指定</option><option>正常</option><option>待检</option></select>
+            </div>
+          </div>
+        </div>
+
+        <div id="tabRelContent" style="display:none;flex-direction:column;gap:10px;">
+          <div class="form-group">
+            <label>故障率 λ (/天)</label>
+            <input type="text" id="editLambda" value="0.0045" />
+          </div>
+          <div class="form-group">
+            <label>检测率 Ft (0~1)</label>
+            <input type="text" id="editFt" value="-" />
+          </div>
+        </div>
+
+        <div class="editor-actions">
+          <button class="btn btn-primary" style="width:100%;" onclick="alert('已应用节点修改')">应用节点修改</button>
+          <button class="btn-danger-outline" onclick="alert('删除节点')">删除节点</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    const moduleData = {
+      storage: { name: '贮存', sub: '阶段任务 · storage', dur: '30', lam: '0.0045', ft: '-', desc: '装备在贮存阶段的暴露与定期检测。' },
+      storage_test: { name: '测试 (贮存)', sub: '检测节点 · storage_test', dur: '1', lam: '-', ft: '0.95', desc: '贮存期定期检测。' },
+      storage_repair: { name: '维修 (贮存)', sub: '维修节点 · storage_repair', dur: '3', lam: '-', ft: '-', desc: '故障后维修并恢复。' },
+      trans1: { name: '运输 (一)', sub: '阶段任务 · trans1', dur: '2', lam: '0.0080', ft: '-', desc: '首次运输阶段。' },
+      test1: { name: '测试 (一)', sub: '检测节点 · test1', dur: '1', lam: '-', ft: '0.95', desc: '运输后检测。' },
+      trans2: { name: '运输 (二)', sub: '阶段任务 · trans2', dur: '2', lam: '0.0080', ft: '-', desc: '二次运输阶段。' },
+      load: { name: '装舰', sub: '阶段任务 · load', dur: '1', lam: '0.0050', ft: '-', desc: '装备装舰操作。' },
+      test2: { name: '测试 (二)', sub: '检测节点 · test2', dur: '1', lam: '-', ft: '0.95', desc: '装舰后检测。' },
+      unload: { name: '下舰', sub: '任务节点 · unload', dur: '1', lam: '-', ft: '-', desc: '故障后下舰。' },
+      duty: { name: '值班', sub: '阶段任务 · duty', dur: '60', lam: '0.0060', ft: '-', desc: '值班阶段暴露。' },
+      duty_test: { name: '测试 (值班)', sub: '检测节点 · duty_test', dur: '1', lam: '-', ft: '0.95', desc: '值班期检测。' },
+      duty_repair: { name: '维修 (值班)', sub: '维修节点 · duty_repair', dur: '3', lam: '-', ft: '-', desc: '值班期故障维修。' }
+    };
+
+    function selectModule(id) {
+      if (window.event) window.event.stopPropagation();
+      document.querySelectorAll('.node, .node-diamond').forEach(el => {
+        el.classList.toggle('active', el.dataset.id === id);
+      });
+      document.querySelectorAll('#paramTableBody tr').forEach(row => {
+        row.classList.toggle('active', row.dataset.id === id);
+      });
+
+      const info = moduleData[id] || { name: id, sub: '节点 · ' + id, dur: '1', lam: '-', ft: '-', desc: '' };
+      document.getElementById('inspectorKicker').textContent = 'NODE INSPECTOR';
+      document.getElementById('inspectorTitle').textContent = info.name;
+      document.getElementById('inspectorSub').textContent = info.sub;
+      document.getElementById('backToListBtn').style.display = 'inline-block';
+
+      document.getElementById('editName').value = info.name;
+      document.getElementById('editDuration').value = info.dur;
+      document.getElementById('editDesc').value = info.desc;
+      document.getElementById('editLambda').value = info.lam;
+      document.getElementById('editFt').value = info.ft;
+
+      document.getElementById('paramListWrap').classList.add('hide');
+      document.getElementById('nodeEditor').classList.add('show');
+    }
+
+    function showParamList() {
+      document.querySelectorAll('.node, .node-diamond').forEach(el => el.classList.remove('active'));
+      document.getElementById('inspectorKicker').textContent = 'PROCESS INSPECTOR';
+      document.getElementById('inspectorTitle').textContent = '模块参数检查列表';
+      document.getElementById('inspectorSub').textContent = '点击画布模块可编辑参数，点击空白处返回列表';
+      document.getElementById('backToListBtn').style.display = 'none';
+      document.getElementById('nodeEditor').classList.remove('show');
+      document.getElementById('paramListWrap').classList.remove('hide');
+    }
+
+    function clearSelection(e) {
+      if (e.target.closest('.node, .node-diamond')) return;
+      showParamList();
+    }
+
+    function switchTab(tab) {
+      document.getElementById('tabBizBtn').classList.toggle('active', tab === 'biz');
+      document.getElementById('tabRelBtn').classList.toggle('active', tab === 'rel');
+      document.getElementById('tabBizContent').style.display = tab === 'biz' ? 'flex' : 'none';
+      document.getElementById('tabRelContent').style.display = tab === 'rel' ? 'flex' : 'none';
+    }
+  </script>
+</body>
+</html>

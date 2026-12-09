@@ -54,13 +54,13 @@ def explain_overall(result: EvaluationResult) -> str:
     overall = result.overall
     lines = [
         (
-            f"整体可靠性 R_e = {_percent(overall.overall_reliability)}，"
+        f"未失效可靠度 R_e = {_percent(overall.overall_reliability)}，"
             f"表示整个仿真期间从未发生故障的初始设备比例；"
             f"共 {overall.ever_failed_entity_count}/{overall.entity_count} 台设备曾经故障。"
         ),
     ]
     if overall.end_availability is None:
-        lines.append("仿真结束可用性 A_e = N/A：缺少可用的 simulation_end 状态快照。")
+        lines.append("战备完好率 A_e = N/A：指定的完好率统计时刻不可评价。")
     else:
         available = (
             overall.end_available_count
@@ -83,8 +83,8 @@ def explain_overall(result: EvaluationResult) -> str:
             else "N/A"
         )
         lines.append(
-            f"仿真结束可用性 A_e = {_percent(overall.end_availability)}，"
-            "按 simulation_end 时刻状态快照计算：已检测确认故障或维修中设备不可用，"
+            f"战备完好率 A_e = {_percent(overall.end_availability)}，"
+            f"按时刻 {overall.end_availability_time} 的状态快照计算：已检测确认故障或维修中设备不可用，"
             "未检测确认的实际故障不据此计为不可用；不要求设备到达流程 end。"
         )
         lines.append(
@@ -109,11 +109,12 @@ def explain_overall(result: EvaluationResult) -> str:
     )
     lines.append(
         "partial 阶段故障的 failure_time 是故障发生时间，事件记录时间可能晚于"
-        " failure_time；结束可用性只按 simulation_end 快照判断。"
+        " failure_time；战备完好率按指定统计时刻快照判断。"
     )
     if overall.readiness is not None:
         lines.append(
-            f"战备完好度（时间口径）Rdy = {_percent(overall.readiness)}；"
+            f"使用可用度 U_a = {_percent(overall.readiness)}，按每台设备的可用时间"
+            "除以仿真总时间后取算术平均；"
             f"累计可用时间 {overall.total_available_time}，"
             f"累计不可用时间 {overall.total_unavailable_time}。"
         )
@@ -139,8 +140,7 @@ def explain_node(result: EvaluationResult, node_id: str) -> str:
         lines.append(
             "设备平均理论生存概率 = "
             f"{_number(node.mean_entity_theoretical_reliability)}；"
-            "阶段节点按运行时记录的逐步累计暴露故障概率 "
-            "p_k=1-exp(-λ×当期累计暴露时间) 抽样，"
+            "阶段节点按所记录运行语义及逐步故障概率计算，"
             "将每台设备各次阶段访问的完整访问生存概率相乘后求平均；"
             "partial 访问使用截至仿真结束的观测暴露。"
         )

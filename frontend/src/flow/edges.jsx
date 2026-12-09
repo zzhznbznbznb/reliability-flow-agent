@@ -1,7 +1,7 @@
 import {
   BaseEdge,
   EdgeLabelRenderer,
-  getBezierPath,
+  getSmoothStepPath,
 } from "@xyflow/react";
 
 export function BusinessEdge({
@@ -19,27 +19,16 @@ export function BusinessEdge({
   selected,
 }) {
   const isBack = Boolean(data?.isBack);
-  let path;
-  let labelX;
-  let labelY;
-
-  if (isBack) {
-    const laneX = Math.max(sourceX, targetX) + 84;
-    path = `M ${sourceX},${sourceY} C ${laneX},${sourceY + 18} ${laneX},${
-      targetY - 18
-    } ${targetX},${targetY}`;
-    labelX = laneX - 6;
-    labelY = (sourceY + targetY) / 2;
-  } else {
-    [path, labelX, labelY] = getBezierPath({
-      sourceX,
-      sourceY,
-      sourcePosition,
-      targetX,
-      targetY,
-      targetPosition,
-    });
-  }
+  const [path, labelX, labelY] = getSmoothStepPath({
+    sourceX,
+    sourceY,
+    sourcePosition,
+    targetX,
+    targetY,
+    targetPosition,
+    borderRadius: 10,
+    offset: isBack ? 28 : 18,
+  });
 
   const mergedStyle = {
     stroke: data?.color || "#64748b",

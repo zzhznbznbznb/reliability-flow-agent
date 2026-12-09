@@ -167,8 +167,62 @@ code {
 }
 
 .agent-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   padding: 18px 18px 14px;
   border-bottom: 1px solid var(--line);
+}
+
+.agent-header-actions,
+.project-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.agent-toggle,
+.project-toggle {
+  white-space: nowrap;
+}
+
+.agent-panel.is-collapsed {
+  align-self: start;
+  height: auto;
+}
+
+.agent-panel.is-collapsed .agent-header {
+  border-bottom: 0;
+}
+
+/* A collapsed Agent remains as a narrow left rail so it can be reopened. */
+.workspace.agent-collapsed {
+  grid-template-columns: 44px minmax(0, 1fr) 260px;
+}
+
+.workspace.agent-collapsed .agent-panel {
+  width: 44px;
+}
+
+.workspace.agent-collapsed .agent-panel .agent-header {
+  justify-content: center;
+  padding: 8px 4px;
+}
+
+.workspace.agent-collapsed .agent-identity {
+  display: none;
+}
+
+.workspace.agent-collapsed .agent-header-actions {
+  width: 100%;
+  justify-content: center;
+}
+
+.workspace.agent-collapsed .agent-header-actions .danger {
+  display: none;
 }
 
 .agent-identity {
@@ -232,7 +286,6 @@ code {
 }
 
 .chat-bubble {
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.55;
   font-size: 12px;
@@ -240,6 +293,115 @@ code {
   border-radius: 11px;
   background: #f2f5fa;
   color: #33475f;
+}
+
+.agent-markdown {
+  min-width: 0;
+  white-space: normal;
+}
+
+.agent-markdown > :first-child {
+  margin-top: 0;
+}
+
+.agent-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.agent-markdown p,
+.agent-markdown ul,
+.agent-markdown ol,
+.agent-markdown blockquote,
+.agent-markdown pre,
+.agent-markdown table {
+  margin: 0 0 9px;
+}
+
+.agent-markdown h1,
+.agent-markdown h2,
+.agent-markdown h3,
+.agent-markdown h4 {
+  margin: 0 0 8px;
+  color: #1d3150;
+  line-height: 1.3;
+}
+
+.agent-markdown h1 { font-size: 17px; }
+.agent-markdown h2 { font-size: 15px; }
+.agent-markdown h3,
+.agent-markdown h4 { font-size: 13px; }
+
+.agent-markdown ul,
+.agent-markdown ol {
+  padding-left: 21px;
+}
+
+.agent-markdown li + li {
+  margin-top: 3px;
+}
+
+.agent-markdown blockquote {
+  padding: 7px 10px;
+  border: 1px solid #dbe4f3;
+  border-radius: 6px;
+  color: #5b6d86;
+  background: #edf2fb;
+}
+
+.agent-markdown a {
+  color: #315cf5;
+  text-decoration: underline;
+}
+
+.agent-markdown code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #e9eef6;
+  color: #344766;
+}
+
+.agent-markdown pre {
+  max-width: 100%;
+  overflow: auto;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: #17243a;
+  color: #eef4ff;
+}
+
+.agent-markdown pre code {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  white-space: pre;
+}
+
+.agent-mermaid {
+  margin: 8px 0 10px;
+  padding: 8px;
+  overflow-x: auto;
+  border: 1px solid #d8e2f0;
+  border-radius: 9px;
+  background: #fff;
+  text-align: center;
+}
+
+.agent-mermaid svg {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+}
+
+.agent-mermaid-error {
+  color: #9b2525;
+  text-align: left;
+}
+
+.agent-mermaid-source {
+  margin: 7px 0 0;
+  padding: 7px;
+  background: #fff6f6;
+  color: #6d2d2d;
 }
 
 .chat-message.user .chat-role {
@@ -302,6 +464,56 @@ code {
 
 .composer textarea::placeholder {
   color: #9aa8b9;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.agent-file-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid #c8d7ff;
+  border-radius: 7px;
+  background: #f3f7ff;
+  color: #2449b5;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.agent-file-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-file-chip button {
+  flex: 0 0 auto;
+  border: 0;
+  padding: 0 2px;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.agent-file-error {
+  margin: 7px 0 0;
+  color: #b42318;
+  font-size: 10px;
+  line-height: 1.4;
 }
 
 .composer-footer {
@@ -867,6 +1079,8 @@ code {
 
 .react-flow__edge-path {
   transition: stroke-width 120ms ease;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .edge-label {
@@ -1838,7 +2052,7 @@ code {
   height: 5px;
   border-radius: 50%;
   background: #7590b8;
-  animation: agent-bounce 1s infinite ease-in-out;
+  animation: agent-think 1s infinite ease-out;
 }
 
 .thinking-dot:nth-child(2) {
@@ -2052,7 +2266,7 @@ code {
   46%, 100% { opacity: 0; }
 }
 
-@keyframes agent-bounce {
+@keyframes agent-think {
   0%, 100% { transform: translateY(0); opacity: 0.45; }
   50% { transform: translateY(-3px); opacity: 1; }
 }
@@ -2194,8 +2408,70 @@ code {
   padding: 14px 16px 12px;
 }
 
+.project-panel.is-collapsed {
+  padding-bottom: 10px;
+}
+
 .project-panel-collapsed {
   padding: 9px 14px;
+}
+
+.flow-count {
+  display: inline-flex;
+  margin-top: 4px;
+  padding: 2px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.subprocess-header .flow-count {
+  margin: 0 0 0 6px;
+}
+
+.simulation-replay {
+  margin: 0 14px 12px;
+  padding: 10px 12px 9px;
+  border: 1px solid #dbe4ef;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.simulation-replay-heading,
+.simulation-replay-scale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #475569;
+  font-size: 12px;
+}
+
+.simulation-replay-heading strong {
+  color: #1e293b;
+  font-size: 13px;
+}
+
+.simulation-replay-range {
+  width: 100%;
+  margin: 9px 0 2px;
+  accent-color: #2563eb;
+}
+
+.simulation-replay-scale {
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.simulation-replay-help {
+  margin: 6px 0 0;
+  color: #64748b;
+  font-size: 11px;
 }
 
 .project-panel .project-field.project-key-name {
@@ -2212,7 +2488,6 @@ code {
   grid-column: span 2;
 }
 
-.project-panel .project-field.project-key-simulation_total_time,
 .project-panel .project-field.project-key-missile_count {
   grid-column: span 3;
 }
@@ -2825,32 +3100,24 @@ body {
   order: 2;
 }
 
-.project-grid-all .project-field.project-key-simulation_total_time {
+.project-grid-all .project-field.project-key-missile_count {
   order: 3;
 }
 
-.project-grid-all .project-field.project-key-missile_count {
+.project-grid-all .project-field.project-key-description {
   order: 4;
 }
 
-.project-grid-all .project-field.project-key-description {
+.project-grid-all .project-field.project-key-reliability_target {
   order: 5;
 }
 
-.project-grid-all .project-field.project-key-reliability_target {
-  order: 6;
-}
-
 .project-grid-all .project-field.project-key-readiness_target {
-  order: 7;
+  order: 6;
 }
 
 .project-grid-all .project-field.project-key-simulation_unit {
   grid-column: span 2;
-}
-
-.project-grid-all .project-field.project-key-simulation_total_time {
-  grid-column: span 3;
 }
 
 .project-grid-all .project-field.project-key-missile_count {
@@ -3410,7 +3677,6 @@ body {
   }
 
   .project-grid-all .project-field.project-key-simulation_unit,
-  .project-grid-all .project-field.project-key-simulation_total_time,
   .project-grid-all .project-field.project-key-missile_count {
     grid-column: span 3;
   }

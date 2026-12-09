@@ -54,15 +54,24 @@ def _find_node(process: ProcessDocument, node_id: str) -> ProcessNode | None:
     return None
 
 
+def _is_storage_or_duty_stage(node: ProcessNode) -> bool:
+    """Whether a stage is one of the two fixed optimization dimensions."""
+
+    label = f"{node.id} {node.name}".lower()
+    return any(
+        token in label
+        for token in ("storage", "duty", "贮存", "值班")
+    )
+
+
 def build_parameter_catalog(
     process: ProcessDocument,
     reliability: ReliabilityDocument,
     simulation_unit: str,
 ) -> list[OptimizationParameterDefinition]:
-    """Return every currently eligible parameter, without auto-selecting any."""
+    """Return distribution parameters for storage and duty stages only."""
 
     node_map = {node.id: node for node, _ in _iter_nodes(process.nodes)}
-    configs = {config.node_id: config for config in reliability.nodes}
     result: list[OptimizationParameterDefinition] = []
 
     for config in reliability.nodes:
@@ -71,117 +80,45 @@ def build_parameter_catalog(
             continue
         module_type = _module_type(config)
         distribution = getattr(config, "distribution", "exponential")
-        if module_type == "stage" and node.type == "subprocess":
+        if (
+            module_type == "stage"
+            and node.type == "subprocess"
+            and _is_storage_or_duty_stage(node)
+        ):
             if distribution == "weibull":
-                # Weibull stages expose their own shape/scale parameters. They
-                # must never produce a lambda parameter, and each stage node
-                # keeps its own independent beta/eta entries.
-                beta = config.beta
-                result.append(
-                    OptimizationParameterDefinition(
-                        parameter_id=f"stage_weibull_beta:{node.id}",
-                        parameter_type="stage_weibull_beta",
-                        node_id=node.id,
-                        node_name=node.name,
-                        source="reliability_ir",
-                        current_value=beta,
-                        unit=None,
-                        optimizable=(
-                            beta is not None and beta > 0
-                        ),
-                        reason=(
-                            None
-                            if (beta is not None and beta > 0)
-                            else "Weibull 形状参数 β 必须大于 0"
-                        ),
+                for suffix, value, unit in (("beta", config.beta, None), ("eta", config.eta, config.eta_unit)):
+                    result.append(OptimizationParameterDefinition(
+                        parameter_id=f"stage_weibull_{suffix}:{node.id}",
+                        parameter_type=f"stage_weibull_{suffix}",
+                        node_id=node.id, node_name=node.name, source="reliability_ir",
+                        current_value=value, unit=unit,
+                        optimizable=value is not None and value > 0,
+                        reason=None if value is not None and value > 0 else f"Weibull {suffix} 必须大于 0",
                         order_index=len(result),
-                    )
-                )
-                eta = config.eta
-                result.append(
-                    OptimizationParameterDefinition(
-                        parameter_id=f"stage_weibull_eta:{node.id}",
-                        parameter_type="stage_weibull_eta",
-                        node_id=node.id,
-                        node_name=node.name,
-                        source="reliability_ir",
-                        current_value=eta,
-                        unit=config.eta_unit,
-                        optimizable=(
-                            eta is not None and eta > 0
-                        ),
-                        reason=(
-                            None
-                            if (eta is not None and eta > 0)
-                            else "Weibull 尺度参数 η 必须大于 0"
-                        ),
-                        order_index=len(result),
-                    )
-                )
-            else:
-                result.append(
-                    OptimizationParameterDefinition(
-                        parameter_id=f"stage_lambda:{node.id}",
-                        parameter_type="stage_lambda",
-                        node_id=node.id,
-                        node_name=node.name,
-                        source="reliability_ir",
-                        current_value=config.lambda_per_day,
-                        unit=config.lambda_unit,
-                        optimizable=(
-                            config.lambda_per_day is not None
-                            and config.lambda_per_day > 0
-                        ),
-                        reason=(
-                            None
-                            if (
-                                config.lambda_per_day is not None
-                                and config.lambda_per_day > 0
-                            )
-                            else "阶段节点故障率 λ 必须大于 0"
-                        ),
-                        order_index=len(result),
-                    )
-                )
-        elif module_type == "test" and node.type == "task":
+                    ))
+                continue
             result.append(
                 OptimizationParameterDefinition(
-                    parameter_id=f"detection_rate:{node.id}",
-                    parameter_type="detection_rate",
+                    parameter_id=f"stage_lambda:{node.id}",
+                    parameter_type="stage_lambda",
                     node_id=node.id,
                     node_name=node.name,
                     source="reliability_ir",
-                    current_value=config.detection_rate,
-                    unit=None,
-                    optimizable=config.detection_rate is not None,
+                    current_value=config.lambda_per_day,
+                    unit=config.lambda_unit,
+                    optimizable=(
+                        config.lambda_per_day is not None
+                        and config.lambda_per_day > 0
+                    ),
                     reason=(
                         None
-                        if config.detection_rate is not None
-                        else "检测节点尚未配置检测率 Ft"
+                        if config.lambda_per_day is not None
+                        and config.lambda_per_day > 0
+                        else "阶段故障率 λ 必须大于 0"
                     ),
                     order_index=len(result),
                 )
             )
-
-    for node, _ in _iter_nodes(process.nodes):
-        if node.type != "task" or not _is_repair_node(node):
-            continue
-        if node.duration is None:
-            continue
-        result.append(
-            OptimizationParameterDefinition(
-                parameter_id=f"repair_duration:{node.id}",
-                parameter_type="repair_duration",
-                node_id=node.id,
-                node_name=node.name,
-                source="process_ir",
-                current_value=float(node.duration),
-                unit=simulation_unit,
-                optimizable=float(node.duration) >= 0,
-                reason=None,
-                order_index=len(result),
-            )
-        )
 
     return result
 
@@ -241,6 +178,8 @@ def resolve_selected_parameters(
                     "Weibull 尺度参数 η 必须严格大于 0",
                     field=item.parameter_id,
                 )
+            if definition.unit and definition.unit != _lambda_unit_for_unit(simulation_unit):
+                raise OptimizationParameterError("weibull_eta_unit_mismatch", "Weibull η 单位与仿真单位不一致", field=item.parameter_id)
         elif definition.parameter_type == "detection_rate":
             if value < 0 or value > 1:
                 raise OptimizationParameterError(
@@ -269,6 +208,17 @@ def resolve_selected_parameters(
         raise OptimizationParameterError(
             "missing_optimization_parameter",
             "至少选择一个参与优化的参数",
+        )
+    expected_ids = {item.parameter_id for item in catalog}
+    actual_ids = {item.parameter_id for item in result}
+    stage_nodes = {item.node_id for item in catalog}
+    labels = [f"{item.node_id} {item.node_name}".lower() for item in catalog]
+    has_storage = any("storage" in label or "贮存" in label for label in labels)
+    has_duty = any("duty" in label or "值班" in label for label in labels)
+    if len(stage_nodes) != 2 or not has_storage or not has_duty or actual_ids != expected_ids:
+        raise OptimizationParameterError(
+            "fixed_optimization_parameters_required",
+            "优化仅使用贮存和值班两个阶段的分布参数，且两个阶段均须完整配置。",
         )
     return result
 

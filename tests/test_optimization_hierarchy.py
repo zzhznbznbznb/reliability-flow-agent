@@ -444,14 +444,16 @@ def test_single_selected_parameter_changes_only_that_parameter() -> None:
 
 
 def test_unselected_parameters_keep_initial_values() -> None:
-    process, reliability = _documents()
+    from tests.test_time_semantics import _docs
+    process, reliability = _docs()
     catalog = build_parameter_catalog(process, reliability, "day")
     selected = resolve_selected_parameters(
         [
             OptimizationParameterValue(
                 parameter_id="stage_lambda:sub_storage",
                 initial_value=0.02,
-            )
+            ),
+            OptimizationParameterValue(parameter_id="stage_lambda:sub_duty", initial_value=0.01),
         ],
         catalog,
         simulation_unit="day",
@@ -465,15 +467,15 @@ def test_unselected_parameters_keep_initial_values() -> None:
     detection = next(
         item
         for item in candidate_reliability.nodes
-        if item.node_id == "stage_test"
+        if item.node_id == "storage_test"
     )
-    assert detection.detection_rate == pytest.approx(0.8)
-    assert candidate_reliability.nodes[0].lambda_per_day == pytest.approx(0.02)
+    assert detection.detection_rate == pytest.approx(1.0)
+    assert next(item for item in candidate_reliability.nodes if item.node_id == "sub_storage").lambda_per_day == pytest.approx(0.02)
     stage = next(node for node in process.nodes if node.id == "sub_storage")
     assert stage.subflow.total_duration == 30
 
 
-def test_lambda_cannot_be_zero_and_repair_zero_is_valid() -> None:
+def test_lambda_cannot_be_zero_and_repair_is_not_optimized() -> None:
     process, reliability = _documents()
     catalog = build_parameter_catalog(process, reliability, "day")
 
@@ -489,17 +491,12 @@ def test_lambda_cannot_be_zero_and_repair_zero_is_valid() -> None:
             simulation_unit="day",
         )
 
-    zero_repair = resolve_selected_parameters(
-        [
-            OptimizationParameterValue(
-                parameter_id="repair_duration:stage_repair",
-                initial_value=0,
-            )
-        ],
-        catalog,
-        simulation_unit="day",
-    )
-    assert zero_repair[0].value == 0
+    with pytest.raises(OptimizationParameterError) as exc:
+        resolve_selected_parameters(
+            [OptimizationParameterValue(parameter_id="repair_duration:stage_repair", initial_value=0)],
+            catalog, simulation_unit="day",
+        )
+    assert exc.value.code == "unknown_optimization_parameter"
 
     assert clamp_parameter_value(-1, "stage_lambda") == MIN_LAMBDA
     assert clamp_parameter_value(0, "stage_lambda") == MIN_LAMBDA
@@ -586,12 +583,12 @@ def test_budget_exhaustion_does_not_claim_complete_optimal_search(
                 "entity_count": 4,
                 "simulation_unit": "day",
                 "base_seed": 77,
-                "targets": {"overall_reliability_min": 0.0},
+                "targets": {"overall_reliability_min": 1.0},
                 "parameters": [
                     {
                         "parameter_id": "stage_lambda:sub_storage",
-                        "initial_value": 0.01,
-                    }
+                        "initial_value": 0.5,
+                    }, {"parameter_id": "stage_lambda:sub_duty", "initial_value": 0.5}
                 ],
                 "max_iterations": 2,
             },
@@ -603,10 +600,10 @@ def test_budget_exhaustion_does_not_claim_complete_optimal_search(
         assert result["status"] == "completed"
         assert result["stop_reason"] == "search_budget_exhausted"
         assert result["search_completed"] is False
-        assert result["targets_met"] is True
+        assert result["targets_met"] is False
         assert result["completed_iterations"] == 2
-        assert result["initial_parameters"][0]["value"] == pytest.approx(0.01)
-        assert result["final_parameters"][0]["value"] >= 0.01
+        assert result["initial_parameters"][0]["value"] == pytest.approx(0.5)
+        assert result["final_parameters"][0]["value"] > 0
 
         job_dir = tmp_path / "optimizations" / job_id
         manifest = json.loads(
@@ -618,7 +615,7 @@ def test_budget_exhaustion_does_not_claim_complete_optimal_search(
         ]
         assert len(records) == 2
         for record in records:
-            assert record["random_seed"] == 77
+            assert record["random_seed"] == record["samples"][-1]["random_seed"]
             assert record["simulation_end"] == manifest["simulation_end"]
             assert record["simulation_config"]["simulation_end"] == manifest[
                 "simulation_end"

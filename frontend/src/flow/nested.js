@@ -529,6 +529,7 @@ export function toFlowNodes(
     onEditParameters = null,
     reliabilityByNode = {},
     unit = "day",
+    replayCounts = null,
   } = options;
   const result = [];
   const addScope = (scope, path) => {
@@ -557,6 +558,9 @@ export function toFlowNodes(
             onEditParameters: onEditParameters
               ? () => onEditParameters(node.id)
               : undefined,
+            replayCount: replayCounts
+              ? replayCounts[node.id] || { in: 0, out: 0 }
+              : null,
           },
           selected: node.id === selectedNodeId,
           draggable: false,
@@ -595,6 +599,9 @@ export function toFlowNodes(
             onEditParameters: onEditParameters
               ? () => onEditParameters(node.id)
               : undefined,
+            replayCount: replayCounts
+              ? replayCounts[node.id] || { in: 0, out: 0 }
+              : null,
           },
           selected: node.id === selectedNodeId,
           draggable: false,

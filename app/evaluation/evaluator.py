@@ -91,7 +91,7 @@ _LIMITATIONS = [
     "无法给出单一且可解释的联合概率。",
     "普通活动节点不配置故障率，只按持续时间执行。",
     "不同节点的理论可靠度不会被合并为系统整体理论可靠度。",
-    "仿真结束可用性按 simulation_end 时刻快照计算，不要求设备到达流程 end。",
+    "装备完好率按指定统计时刻的确认故障快照计算，不要求设备到达流程 end。",
     "维修周期依赖事件顺序重建，当前 Runtime 没有唯一维修周期 ID。",
 ]
 
@@ -762,26 +762,57 @@ def evaluate_simulation(
             },
         )
 
-    # End availability uses confirmed faults, not the raw currently_failed
-    # flag.  A fault that has never been detected remains in reliability
-    # history but is treated as unconfirmed at the cutoff.
-    confirmed_failure_ids = {
-        entity.entity_id
-        for entity in entities
-        if any(
-            record.detected and not record.repaired
-            for record in entity.failure_records
-        )
-    }
-    end_failed_ids = confirmed_failure_ids
-    end_repairing_ids = set(active_repairs) & confirmed_failure_ids
-    end_unavailable_ids = end_failed_ids | end_repairing_ids
-    end_available_count = n_total - len(end_unavailable_ids)
-    end_unavailable_count = len(end_unavailable_ids)
-    end_availability = (
-        end_available_count / n_total if n_total > 0 else None
-    )
+    # Equipment availability uses a fixed storage + duty snapshot when those
+    # stages exist. Generic processes retain the historical simulation cutoff.
+    stages = [node for node in process_node_map.values() if node.type == "subprocess"]
+    storage = [node for node in stages if "贮存" in node.name or "storage" in node.id.lower()]
+    duty = [node for node in stages if "值班" in node.name or "duty" in node.id.lower()]
+    fixed_period = bool(storage or duty)
+    cutoff = result.simulation_end
+    basis = "simulation_end_snapshot"
     availability_evaluable = n_total > 0
+    if fixed_period:
+        basis = "storage_duty_snapshot"
+        if (len(storage) != 1 or len(duty) != 1 or storage[0].subflow is None
+                or duty[0].subflow is None or storage[0].subflow.total_duration is None
+                or duty[0].subflow.total_duration is None):
+            cutoff = None
+            availability_evaluable = False
+            warn("availability_period_missing", "system", "无法唯一确定贮存和值班阶段总时长，装备完好率不可评价。")
+        else:
+            cutoff = (result.simulation_start + storage[0].subflow.total_duration
+                      + duty[0].subflow.total_duration)
+            if cutoff > result.simulation_end + 1e-9:
+                availability_evaluable = False
+                warn("availability_cutoff_outside_simulation", "system", "贮存期与值班期之和超过仿真窗口，装备完好率不可评价。", details={"cutoff": cutoff, "simulation_end": result.simulation_end})
+
+    confirmed_failure_ids = set()
+    snapshot_repairs = set()
+    if fixed_period and availability_evaluable and cutoff is not None:
+        # Exclude events exactly at the boundary, as in runtime [start, end).
+        for entity in entities:
+            for record in entity.failure_records:
+                detected = record.detection_time is not None and record.detection_time < cutoff
+                clear_time = record.fault_clear_time
+                if clear_time is None and record.repaired:
+                    clear_time = record.repair_end_time
+                if detected and (clear_time is None or clear_time >= cutoff):
+                    confirmed_failure_ids.add(entity.entity_id)
+                    if (record.repair_start_time is not None and record.repair_start_time < cutoff
+                            and (record.repair_end_time is None or record.repair_end_time >= cutoff)):
+                        snapshot_repairs.add(entity.entity_id)
+    elif not fixed_period and availability_evaluable:
+        confirmed_failure_ids = {entity.entity_id for entity in entities if any(
+            record.detected and not record.repaired for record in entity.failure_records)}
+        snapshot_repairs = set(active_repairs) & confirmed_failure_ids
+    end_failed_ids = confirmed_failure_ids
+    end_repairing_ids = snapshot_repairs
+    end_unavailable_ids = end_failed_ids | end_repairing_ids
+    end_available_count = n_total - len(end_unavailable_ids) if availability_evaluable else None
+    end_unavailable_count = len(end_unavailable_ids) if availability_evaluable else None
+    end_availability = (
+        end_available_count / n_total if availability_evaluable else None
+    )
 
     is_small_sample = n_total < config.small_sample_threshold
     if is_small_sample:
@@ -803,21 +834,14 @@ def evaluate_simulation(
     total_unavailable_time = sum(
         entity.unavailable_time for entity in entities
     )
-    readiness = (
-        total_available_time / horizon_total
-        if horizon_total > 0
-        else None
-    )
     mean_entity_availability = (
-        sum(
-            entity.available_time / horizon
-            for entity in entities
-            if horizon > 0
-        )
-        / n_total
+        total_available_time / horizon_total
         if horizon > 0
         else None
     )
+    # Usage availability is explicitly the arithmetic mean of each entity's
+    # available-time ratio, using the full simulation window as denominator.
+    readiness = mean_entity_availability
 
     overall = OverallMetrics(
         entity_count=n_total,
@@ -832,9 +856,10 @@ def evaluate_simulation(
         end_availability=end_availability,
         end_available_count=end_available_count,
         end_unavailable_count=end_unavailable_count,
-        end_failed_count=len(end_failed_ids),
-        end_repairing_count=len(end_repairing_ids),
-        end_availability_basis="simulation_end_snapshot",
+        end_failed_count=len(end_failed_ids) if availability_evaluable else None,
+        end_repairing_count=len(end_repairing_ids) if availability_evaluable else None,
+        end_availability_basis=basis,
+        end_availability_time=cutoff,
         observed_good_end_fraction=good_count / n_total,
         total_failure_count=sample_failure_count,
         runtime_failure_counter_total=runtime_failure_counter_total,
@@ -1053,7 +1078,11 @@ def evaluate_simulation(
                 stage_visit_durations_by_entity
             )
             cumulative_stage_semantics = (
-                result.runtime_semantic_version == RUNTIME_SEMANTIC_VERSION
+                result.runtime_semantic_version in {
+                    "stepwise-cumulative/2.0", "stepwise-cumulative/4.0"
+                }
+                or (result.runtime_semantic_version == RUNTIME_SEMANTIC_VERSION
+                    and _config_distribution(config_item) == "weibull")
             )
             legacy_stage_semantics = (
                 result.runtime_semantic_version
@@ -1433,7 +1462,7 @@ def evaluate_simulation(
             final_node_id=entity.final_node_id,
             final_status=entity.current_status,
             end_state_classification=classifications[entity.entity_id],
-            end_available=entity.entity_id not in end_unavailable_ids,
+            end_available=(entity.entity_id not in end_unavailable_ids) if availability_evaluable else None,
             end_unavailable_reason=(
                 "repairing"
                 if entity.entity_id in end_repairing_ids
@@ -1474,7 +1503,7 @@ def evaluate_simulation(
             unevaluable_reason=(
                 None
                 if overall.end_availability is not None
-                else "仿真结束快照可用性不可评价。"
+                else "装备完好率指定截止时刻不可评价。"
             ),
         ),
         _target_result(
@@ -1485,7 +1514,7 @@ def evaluate_simulation(
             unevaluable_reason=(
                 None
                 if overall.readiness is not None
-                else "仿真时间窗口无效，战备完好度不可评价。"
+                else "仿真时间窗口无效，时间可用度不可评价。"
             ),
         ),
     ]

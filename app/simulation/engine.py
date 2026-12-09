@@ -430,6 +430,22 @@ class SimulationRuntime:
             )
         return False
 
+    def _is_cutoff_stage_exit_event(
+        self,
+        entity: _EntityRuntime,
+        kind: str,
+        node_id: str,
+        time: float,
+    ) -> bool:
+        if kind != "complete_node" or time - self.simulation_end > 1e-9:
+            return False
+        for lifecycle in self.stage_lifecycles:
+            if node_id not in {lifecycle.stage_task_id, lifecycle.test_node_id}:
+                continue
+            if self._stage_total_reached(entity, lifecycle, time):
+                return True
+        return False
+
     def _stage_exit_target(self, lifecycle: _StageLifecycle) -> str | None:
         return lifecycle.end_node_ids[0] if lifecycle.end_node_ids else None
 
@@ -496,17 +512,20 @@ class SimulationRuntime:
             time, _order, kind, entity_id, node_id, token = heapq.heappop(
                 self._queue
             )
-            # The simulation window is half-open: [start, end). Events
-            # exactly at the end are not processed, so no task can start at
-            # the cutoff and no post-cutoff completion can leak in.
-            if time >= self.simulation_end:
+            entity = self._entity(entity_id)
+            # Keep the simulation window half-open, except for a stage task or
+            # its test completing at the stage deadline. Processing that
+            # lifecycle tail records the declared stage exit at the cutoff
+            # without admitting ordinary post-cutoff work.
+            if time >= self.simulation_end and not self._is_cutoff_stage_exit_event(
+                entity, kind, node_id, time
+            ):
                 heapq.heappush(
                     self._queue,
                     (time, _order, kind, entity_id, node_id, token),
                 )
                 break
             self._processed_events += 1
-            entity = self._entity(entity_id)
             if entity.completed or entity.stopped:
                 continue
             if kind == "start":
@@ -975,11 +994,7 @@ class SimulationRuntime:
         task_kind = self.time_semantics.kind_for(node.id)
         test_config = self.test_config_by_node.get(node.id)
         if task_kind == "test" or test_config is not None:
-            if test_config is not None and test_config.test_time is not None:
-                return float(test_config.test_time)
-            if node.duration is None:
-                return 0.0
-            return float(node.duration)
+            return 0.0
         if node.duration is None:
             if task_kind == "ordinary_task":
                 return 0.0
@@ -1590,9 +1605,7 @@ class SimulationRuntime:
             record.fault_clear_time = time
             record.open_at_end = False
             record.unavailable_time = (
-                max(0.0, time - record.detection_time)
-                if record.detection_time is not None
-                else 0.0
+                max(0.0, time - record.failure_time)
             )
             newly_cleared = True
             self._record(
@@ -1780,7 +1793,7 @@ class SimulationRuntime:
                 reliability = math.exp(-lam * elapsed)
                 step_probability = (
                     _exponential_cumulative_failure_probability(
-                        lam, elapsed
+                        lam, length
                     )
                 )
             failed = random_value < step_probability
@@ -1803,7 +1816,10 @@ class SimulationRuntime:
                         else None
                     ),
                     step_failure_probability=step_probability,
-                    probability_semantics="cumulative_exposure",
+                    probability_semantics=(
+                        "conditional_hazard" if distribution == "exponential"
+                        else "cumulative_exposure"
+                    ),
                     exposure_time=length,
                     reliability_probability=reliability,
                     random_value=random_value,
@@ -1860,7 +1876,10 @@ class SimulationRuntime:
                 "failure_time": failure_time,
                 "failure_random": failure_random,
                 "failure_probability": failure_probability,
-                "probability_semantics": "cumulative_exposure",
+                "probability_semantics": (
+                    "conditional_hazard" if distribution == "exponential"
+                    else "cumulative_exposure"
+                ),
                 "partial": partial,
             },
         )
@@ -1965,9 +1984,7 @@ class SimulationRuntime:
             record.fault_clear_time = time
             record.open_at_end = False
             record.unavailable_time = (
-                max(0.0, time - record.detection_time)
-                if record.detection_time is not None
-                else 0.0
+                max(0.0, time - record.failure_time)
             )
             entity.currently_failed = False
             entity.repair_pending = False
@@ -2445,13 +2462,9 @@ class SimulationRuntime:
                 interval_end = end
                 if record.repair_end_time is None:
                     record.repair_end_time = end
-            # Availability starts only after detection confirms the fault.
-            # Actual failures that are never detected remain in history but
-            # contribute no unavailable time.
-            if record.detection_time is None:
-                record.unavailable_time = 0.0
-                continue
-            interval_start = max(start, record.detection_time)
+            # Usage availability counts downtime from the actual failure,
+            # including any latent period before detection.
+            interval_start = max(start, record.failure_time)
             interval_end = min(end, max(interval_start, interval_end))
             record.unavailable_time = max(0.0, interval_end - interval_start)
             unavailable += record.unavailable_time

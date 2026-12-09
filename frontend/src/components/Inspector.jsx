@@ -12,6 +12,7 @@ import { lambdaUnitFor, lambdaUnitLabel, unitLabel } from "../project.js";
 import {
   TASK_TIME_KIND,
   buildTimeSemantics,
+  isTestNodeName,
 } from "../timeSemantics.js";
 
 function collectSubflowTasks(node, result = []) {
@@ -24,9 +25,7 @@ function collectSubflowTasks(node, result = []) {
 
 function looksLikeTestNode(node) {
   if (node?.type !== "task") return false;
-  const text = String(node.name || "").trim();
-  if (text.includes("场")) return false;
-  return text.includes("检测") || text.endsWith("测试");
+  return isTestNodeName(node.name);
 }
 
 function isRepairNode(node) {
@@ -211,15 +210,6 @@ function NodeEditor({
     setStageTaskInput(
       reliabilityNode?.stage_task_id || firstTaskId(node) || "",
     );
-    const nextDuration =
-      node.type === "subprocess"
-        ? node.subflow?.total_duration
-        : node.duration;
-    setDuration(
-      nextDuration === null || nextDuration === undefined
-        ? ""
-        : String(nextDuration),
-    );
     setReliabilityError("");
   }, [
     node,
@@ -233,6 +223,11 @@ function NodeEditor({
     reliabilityNode?.test_time,
     reliabilityNode?.stage_task_id,
   ]);
+
+  useEffect(() => {
+    const nextDuration = node.type === "subprocess" ? node.subflow?.total_duration : node.duration;
+    setDuration(nextDuration == null ? "" : String(nextDuration));
+  }, [node.id, node.type, node.duration, node.subflow?.total_duration]);
 
   const apply = () => {
     setError("");
@@ -373,7 +368,7 @@ function NodeEditor({
 
   const saveReliability = async () => {
     setReliabilityError("");
-    await applyReliabilityEdit();
+    return await applyReliabilityEdit();
   };
 
   const flushReliability = async () => {
@@ -434,12 +429,11 @@ function NodeEditor({
       return;
     }
 
-    if (!apply()) return;
-    if (reliabilityRelevant) {
-      setReliabilityError(
-        "节点基础信息已应用。可靠性参数的当前编辑已同步到草稿，保存新版本时会一并保存。",
-      );
+    if (reliabilityRelevant && reliabilityInteractedRef.current) {
+      const result = await saveReliability();
+      if (!result.ok) return;
     }
+    apply();
   };
 
   return (
@@ -480,7 +474,7 @@ function NodeEditor({
               ))}
           </select>
         </div>
-        <div className="field">
+        {!isTestTask && <div className="field">
           <label htmlFor="node-duration">
             {type === "subprocess"
               ? `子流程总时长（${unitLabel(project?.simulation_unit || "day")}）${
@@ -510,7 +504,7 @@ function NodeEditor({
                     : "维修或阶段内活动必填，例如 1"
             }
           />
-        </div>
+        </div>}
       </div>
 
       {node.type === "subprocess" ? (

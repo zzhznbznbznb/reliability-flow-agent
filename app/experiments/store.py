@@ -1,8 +1,7 @@
-"""JSON-backed experiment result storage.
+"""JSON-backed experiment metrics storage.
 
-An experiment is one real Runtime + Evaluation run. It stores the exact
-Process IR version/hash, Reliability revision/hash, simulation inputs and both
-result artifacts so a result can be reopened later without recomputing it.
+An experiment stores its run bindings, inputs, and aggregate result metrics.
+Detailed event, reliability-sample, and per-entity data stay transient.
 """
 
 from __future__ import annotations
@@ -30,6 +29,10 @@ from app.simulation.config import (
     convert_time,
 )
 from app.simulation.models import SimulationResult
+from app.simulation.retention import (
+    compact_evaluation_result,
+    compact_simulation_result,
+)
 
 EXPERIMENT_SCHEMA_VERSION = "experiment/1.0"
 RESULT_ID_PATTERN = r"^exp_[a-f0-9]{12}$"
@@ -119,7 +122,14 @@ class ExperimentStore:
                     "explanation": explanation,
                 }
             )
-            self._write(record)
+            self._write(
+                record.model_copy(
+                    update={
+                        "simulation": compact_simulation_result(simulation),
+                        "evaluation": compact_evaluation_result(evaluation),
+                    }
+                )
+            )
             return record
 
     def _write(self, record: ExperimentRecord) -> None:

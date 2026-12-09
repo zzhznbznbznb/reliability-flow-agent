@@ -112,7 +112,7 @@ def test_nested_runtime_executes_storage_duty_and_outer_branches() -> None:
         if event.event_type == "subprocess_completed"
         and event.node_id == "n_storage"
     )
-    assert storage_completed.time == 64.0
+    assert storage_completed.time == 62.0
     assert storage_completed.data["exit_node_id"] == "s_done"
     assert entity.node_visits["s_store"] == 2
     assert entity.node_visits["s_repair"] == 1
@@ -146,7 +146,7 @@ def test_nested_runtime_executes_storage_duty_and_outer_branches() -> None:
     )
 
 
-def test_storage_internal_loop_repeats_inspection_with_time() -> None:
+def test_storage_internal_loop_repeats_zero_time_inspection() -> None:
     process = document_from_spec(_case_spec())
     reliability = non_participating_reliability(process)
     result = None
@@ -173,7 +173,7 @@ def test_storage_internal_loop_repeats_inspection_with_time() -> None:
         and event.node_id == "s_inspect"
     ]
     assert len(inspections) > 1
-    assert inspections[1].time - inspections[0].time == 33.0
+    assert inspections[1].time - inspections[0].time == 32.0
     assert result.entities[0].node_visits["s_repair"] >= 1
     assert result.entities[0].node_visits["s_store"] >= 2
 
@@ -199,7 +199,7 @@ def test_nested_internal_reliability_failure_and_repair() -> None:
                             {
                                 "id": "inner_inspect",
                                 "type": "task",
-                                "name": "内部检测",
+                                "name": "内部运行",
                                 "duration": 1,
                             },
                             {
@@ -437,7 +437,7 @@ def test_duty_internal_fault_repairs_and_loops() -> None:
         if event.event_type == "node_entered" and event.node_id == "d_duty"
     ]
     assert len(duty_entries) > 1
-    assert duty_entries[1].time - duty_entries[0].time == 8.0
+    assert duty_entries[1].time - duty_entries[0].time == 7.0
     assert entity.node_visits.get("d_repair", 0) >= 1
     duty_completed = next(
         event

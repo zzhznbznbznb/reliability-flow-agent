@@ -13,7 +13,7 @@ from pydantic import ConfigDict, Field
 from app.domain.process_ir import StrictModel
 
 EVALUATION_SCHEMA_VERSION = "evaluation/1.0"
-METRIC_SEMANTICS_VERSION = "detection-confirmed/1.0"
+METRIC_SEMANTICS_VERSION = "usage-availability-readiness/1.0"
 DEFAULT_SMALL_SAMPLE_THRESHOLD = 30
 
 TargetStatus = Literal[
@@ -158,7 +158,8 @@ class OverallMetrics(StrictModel):
     end_unavailable_count: int | None = Field(default=None, ge=0)
     end_failed_count: int | None = Field(default=None, ge=0)
     end_repairing_count: int | None = Field(default=None, ge=0)
-    end_availability_basis: Literal["simulation_end_snapshot"] | None = None
+    end_availability_basis: Literal["simulation_end_snapshot", "storage_duty_snapshot"] | None = None
+    end_availability_time: float | None = None
     observed_good_end_fraction: float = Field(ge=0, le=1)
     total_failure_count: int = Field(ge=0)
     runtime_failure_counter_total: int = Field(ge=0)

@@ -17,6 +17,17 @@ function formatNumber(value) {
   return Number(number.toFixed(4)).toString();
 }
 
+function FlowCount({ count }) {
+  if (!count) return null;
+  const incoming = Number(count.in) || 0;
+  const outgoing = Number(count.out) || 0;
+  return (
+    <span className="flow-count" title={`进 ${incoming} · 出 ${outgoing}`}>
+      进 {incoming} · 出 {outgoing}
+    </span>
+  );
+}
+
 export function BusinessNode({ data, selected }) {
   const node = data.node;
   const unit = UNIT_LABELS[data.unit] || "天";
@@ -52,6 +63,7 @@ export function BusinessNode({ data, selected }) {
         />
       )}
       <div className="biz-node-title">{node.name}</div>
+      <FlowCount count={data.replayCount} />
       {metaParts.length > 0 && (
         <div className="biz-node-meta">{metaParts.join(" · ")}</div>
       )}
@@ -85,6 +97,7 @@ export function SubprocessNode({ data, selected }) {
       />
       <div className="subprocess-header">
         <strong>{node.name}</strong>
+        <FlowCount count={data.replayCount} />
         {data.hasLambda && data.lambdaValue !== null && (
           <span className="subprocess-lambda-chip">
             λ={formatNumber(data.lambdaValue)}

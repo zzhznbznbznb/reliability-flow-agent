@@ -3,6 +3,22 @@ import { unitLabel } from "./project.js";
 export const DEFAULT_RELIABILITY_STEP = "1";
 export const DEFAULT_RELIABILITY_STEP_UNIT = "day";
 
+export function optimizationStageParameters(catalog) {
+  const items = (catalog || []).filter((item) => ["stage_lambda", "stage_weibull_beta", "stage_weibull_eta"].includes(item.parameter_type));
+  const groups = new Map();
+  for (const item of items) {
+    if (!groups.has(item.node_id)) groups.set(item.node_id, []);
+    groups.get(item.node_id).push(item);
+  }
+  const labels = [...groups.values()].map((group) => `${group[0].node_id} ${group[0].node_name}`.toLowerCase());
+  const ready = groups.size === 2 && labels.some((label) => label.includes("storage") || label.includes("贮存")) && labels.some((label) => label.includes("duty") || label.includes("值班")) && [...groups.values()].every((group) => {
+    const types = new Set(group.map((item) => item.parameter_type));
+    const complete = (types.size === 1 && types.has("stage_lambda")) || (types.size === 2 && types.has("stage_weibull_beta") && types.has("stage_weibull_eta"));
+    return complete && group.every((item) => item.optimizable && item.current_value != null && Number(item.current_value) > 0);
+  });
+  return { items, ready };
+}
+
 export const TARGET_STATUS_LABELS = {
   achieved: "已达成",
   not_achieved: "未达成",
@@ -11,9 +27,9 @@ export const TARGET_STATUS_LABELS = {
 };
 
 export const TARGET_METRIC_LABELS = {
-  overall_reliability: "装备使用可靠度",
-  end_availability: "仿真结束可用性",
-  readiness: "战备完好度",
+  overall_reliability: "未失效可靠度",
+  end_availability: "战备完好率",
+  readiness: "使用可用度",
 };
 
 export function formatPercent(value, digits = 4) {
@@ -28,6 +44,28 @@ export function formatNumber(value, digits = 6) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return "N/A";
   return numeric.toFixed(digits);
+}
+
+// Expand scientific notation without rounding away small nonzero rates.
+export function formatFaultRate(value) {
+  if (value === null || value === undefined || value === "") return "N/A";
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return "N/A";
+  const text = String(numeric);
+  if (!/[eE]/.test(text)) return text;
+  const [coefficient, exponentText] = text.toLowerCase().split("e");
+  const sign = coefficient.startsWith("-") ? "-" : "";
+  const unsigned = sign ? coefficient.slice(1) : coefficient;
+  const parts = unsigned.split(".");
+  const digits = parts.join("");
+  const decimalPosition = parts[0].length + Number(exponentText);
+  if (decimalPosition <= 0) {
+    return `${sign}0.${"0".repeat(-decimalPosition)}${digits}`;
+  }
+  if (decimalPosition >= digits.length) {
+    return `${sign}${digits}${"0".repeat(decimalPosition - digits.length)}`;
+  }
+  return `${sign}${digits.slice(0, decimalPosition)}.${digits.slice(decimalPosition)}`;
 }
 
 export function formatReliabilityStep(
@@ -113,21 +151,21 @@ export function buildTargetsFromProject(project) {
   if (!project) return null;
   const reliability = parseOptionalTarget(
     project.reliability_target,
-    "装备使用可靠度目标",
+    "使用可用度目标",
   );
   const readiness = parseOptionalTarget(
     project.readiness_target,
-    "战备完好度目标",
+    "战备完好率目标",
   );
   if (reliability.error || readiness.error) return null;
   return {
-    overall_reliability_min: reliability.value,
-    readiness_min: readiness.value,
+    readiness_min: reliability.value,
+    end_availability_min: readiness.value,
   };
 }
 
 export function buildEvaluationTargets(overallRaw, endRaw) {
-  const overall = parseOptionalTarget(overallRaw, "整体可靠性目标");
+  const overall = parseOptionalTarget(overallRaw, "使用可用度目标");
   if (overall.error) return { targets: null, error: overall.error };
   const end = parseOptionalTarget(endRaw, "仿真结束可用性目标");
   if (end.error) return { targets: null, error: end.error };
@@ -136,7 +174,7 @@ export function buildEvaluationTargets(overallRaw, endRaw) {
   }
   return {
     targets: {
-      overall_reliability_min: overall.value,
+      readiness_min: overall.value,
       end_availability_min: end.value,
     },
     error: "",

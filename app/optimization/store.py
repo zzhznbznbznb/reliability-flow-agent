@@ -1,4 +1,4 @@
-"""JSON-backed storage for optimization jobs and full iteration records."""
+"""JSON-backed storage for optimization jobs and aggregate iteration metrics."""
 
 from __future__ import annotations
 
@@ -11,10 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from app.optimization.models import (
-    OptimizationIterationRecord,
-    OptimizationJobManifest,
-)
+from app.optimization.models import OptimizationJobManifest
 
 JOB_ID_PATTERN = r"^opt_[a-f0-9]{12}$"
 
@@ -43,11 +40,6 @@ class OptimizationStore:
     def _manifest_path(self, job_id: str) -> Path:
         return self._job_dir(job_id) / "manifest.json"
 
-    def _iteration_path(self, job_id: str, index: int) -> Path:
-        if index < 1:
-            raise ValueError("iteration index must be >= 1")
-        return self._job_dir(job_id) / "iterations" / f"{index:03d}.json"
-
     def _write_json(self, path: Path, payload: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
@@ -65,7 +57,6 @@ class OptimizationStore:
         with self._lock:
             directory = self._job_dir(manifest.job_id)
             directory.mkdir(parents=True, exist_ok=True)
-            (directory / "iterations").mkdir(parents=True, exist_ok=True)
             self._write_json(
                 self._manifest_path(manifest.job_id),
                 manifest.model_dump(mode="json"),
@@ -79,17 +70,6 @@ class OptimizationStore:
                 manifest.model_dump(mode="json"),
             )
 
-    def save_iteration(
-        self,
-        job_id: str,
-        record: OptimizationIterationRecord,
-    ) -> None:
-        with self._lock:
-            self._write_json(
-                self._iteration_path(job_id, record.iteration_index),
-                record.model_dump(mode="json"),
-            )
-
     def get_manifest(self, job_id: str) -> OptimizationJobManifest:
         with self._lock:
             path = self._manifest_path(job_id)
@@ -98,21 +78,6 @@ class OptimizationStore:
             return OptimizationJobManifest.model_validate_json(
                 path.read_text(encoding="utf-8")
             )
-
-    def get_iteration(
-        self, job_id: str, index: int
-    ) -> OptimizationIterationRecord:
-        with self._lock:
-            path = self._iteration_path(job_id, index)
-            if not path.is_file():
-                raise OptimizationNotFound(f"{job_id}#{index}")
-            return OptimizationIterationRecord.model_validate_json(
-                path.read_text(encoding="utf-8")
-            )
-
-    def iteration_exists(self, job_id: str, index: int) -> bool:
-        with self._lock:
-            return self._iteration_path(job_id, index).is_file()
 
     def list_manifests(self) -> list[OptimizationJobManifest]:
         with self._lock:

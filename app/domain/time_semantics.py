@@ -3,8 +3,7 @@
 The project distinguishes four kinds of task nodes when deciding whether a
 duration is required:
 
-* ``test``: a test/detection node. It never consumes simulation time unless a
-  Reliability IR test module supplies ``test_time``.
+* ``test``: a test/detection node. It consumes no simulation time.
 * ``repair``: a repair node, at the top level or inside a nested subprocess.
   It must carry a duration.
 * ``stage_activity``: an ordinary activity inside a storage/duty stage
@@ -21,6 +20,7 @@ Reliability IR has not been configured yet.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Literal
 
 from app.domain.process_ir import ProcessDocument, ProcessNode
@@ -47,10 +47,9 @@ def module_type(config: ReliabilityNodeConfig | None) -> str:
 def is_test_name(name: str) -> bool:
     """Match the established test-node naming heuristic."""
 
-    text = (name or "").strip()
-    if "场" in text:
-        return False
-    return "检测" in text or text.endswith("测试")
+    text = re.sub(r"[（(][^）)]*[）)]", "", name or "").strip()
+    text = text.replace("测试场", "").replace("检测场", "")
+    return any(term in text for term in ("测试", "检测", "检验", "检查", "试验", "巡检", "自检", "复检", "点检"))
 
 
 def is_stage_subprocess_name(node: ProcessNode) -> bool:

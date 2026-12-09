@@ -20,7 +20,7 @@
 
 ```powershell
 cd C:\Users\woain\Desktop\reliability-flow-agent
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+.\.venv\Scripts\python.exe run_server.py
 ```
 
 打开 <http://127.0.0.1:8000/>。
@@ -41,7 +41,7 @@ npm run build
 
 ```powershell
 cd C:\Users\woain\Desktop\reliability-flow-agent
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+.\.venv\Scripts\python.exe run_server.py
 ```
 
 终端 2：

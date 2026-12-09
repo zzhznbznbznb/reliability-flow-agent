@@ -151,11 +151,26 @@ export const api = {
     }),
   getAgentSession: (sessionId) =>
     request(`/api/agent/sessions/${encodeURIComponent(sessionId)}`),
-  sendAgentMessage: (sessionId, message, context = null) =>
+  sendAgentMessage: (sessionId, message, context = null, attachmentIds = []) =>
     request(`/api/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: "POST",
-      body: JSON.stringify({ message, context }),
+      body: JSON.stringify({ message, context, attachment_ids: attachmentIds }),
     }),
+  uploadAgentMermaid: async (sessionId, file) => {
+    const body = new FormData();
+    body.append("file", file);
+    const response = await fetch(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/attachments`,
+      { method: "POST", body },
+    );
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      const error = new Error(payload.detail || "上传 Mermaid 文件失败");
+      error.status = response.status;
+      throw error;
+    }
+    return response.json();
+  },
   cancelAgentTask: (sessionId) =>
     request(`/api/agent/sessions/${encodeURIComponent(sessionId)}/cancel`, {
       method: "POST",

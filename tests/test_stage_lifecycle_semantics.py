@@ -382,8 +382,10 @@ def test_open_duty_subflow_is_ongoing_not_unknown() -> None:
     assert evaluation.overall.ongoing_end_count == 1
     assert evaluation.overall.ongoing_end_fraction == 1.0
     assert evaluation.overall.unknown_end_count == 0
-    assert evaluation.overall.end_available_count == 1
-    assert evaluation.overall.end_availability == 1.0
+    # Open-ended duty has no finite configured duration for the fixed snapshot.
+    assert evaluation.overall.end_available_count is None
+    assert evaluation.overall.end_availability is None
+    assert any(w.code == "availability_period_missing" for w in evaluation.warnings)
     assert evaluation.overall.overall_reliability == 1.0
 
 
@@ -402,9 +404,7 @@ def test_metric_formulas_are_unchanged() -> None:
     assert overall.overall_reliability == 1.0 - (
         overall.ever_failed_entity_count / overall.entity_count
     )
-    assert overall.end_availability == (
-        overall.end_available_count / overall.entity_count
-    )
+    assert overall.end_availability is None  # duty duration is not configured
     assert overall.readiness == overall.total_available_time / (
         horizon * overall.entity_count
     )

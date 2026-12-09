@@ -26,7 +26,7 @@ export const PROJECT_FIELDS = [
   },
   {
     key: "reliability_target",
-    label: "装备使用可靠度目标值",
+    label: "使用可用度目标值",
     kind: "number",
     required: false,
     min: 0,
@@ -36,7 +36,7 @@ export const PROJECT_FIELDS = [
   },
   {
     key: "readiness_target",
-    label: "战备完好度目标值",
+    label: "战备完好率目标值",
     kind: "number",
     required: false,
     min: 0,
@@ -68,7 +68,6 @@ export function emptyProject() {
     reliability_target: "",
     readiness_target: "",
     simulation_unit: "day",
-    simulation_total_time: "",
     missile_count: "",
   };
 }
@@ -123,13 +122,13 @@ export function validateProject(project) {
   }
   const reliability = parseTarget(source.reliability_target);
   if (reliability.error) {
-    fieldErrors.reliability_target = `装备使用可靠度目标值：${reliability.error}`;
-    missing.push("装备使用可靠度目标值");
+    fieldErrors.reliability_target = `使用可用度目标值：${reliability.error}`;
+    missing.push("使用可用度目标值");
   }
   const readiness = parseTarget(source.readiness_target);
   if (readiness.error) {
-    fieldErrors.readiness_target = `战备完好度目标值：${readiness.error}`;
-    missing.push("战备完好度目标值");
+    fieldErrors.readiness_target = `战备完好率目标值：${readiness.error}`;
+    missing.push("战备完好率目标值");
   }
   if (
     reliability.value === null &&
@@ -139,21 +138,12 @@ export function validateProject(project) {
   ) {
     fieldErrors.reliability_target = "至少填写一个目标值";
     fieldErrors.readiness_target = "至少填写一个目标值";
-    missing.push("目标值（装备使用可靠度或战备完好度至少一个）");
+    missing.push("目标值（使用可用度或战备完好率至少一个）");
   }
   const unit = String(source.simulation_unit ?? "").trim();
   if (!SIMULATION_UNIT_VALUES.includes(unit)) {
     fieldErrors.simulation_unit = "请选择仿真单位（小时/天/月/年）";
     missing.push("仿真单位");
-  }
-  const totalText = String(source.simulation_total_time ?? "").trim();
-  const totalTime = totalText ? Number(totalText) : null;
-  if (
-    totalText &&
-    (!Number.isFinite(totalTime) || totalTime <= 0)
-  ) {
-    fieldErrors.simulation_total_time =
-      "手动仿真总时间必须是大于 0 的合法数值";
   }
   const missileText = String(source.missile_count ?? "").trim();
   const missileCount = Number(missileText);
@@ -178,7 +168,6 @@ export function validateProject(project) {
           reliability_target: reliability.value,
           readiness_target: readiness.value,
           simulation_unit: unit,
-          simulation_total_time: totalTime,
           missile_count: missileCount,
         }
       : null,
@@ -200,7 +189,7 @@ export function buildTargetsFromProject(project) {
   const validation = validateProject(project);
   if (!validation.valid) return null;
   return {
-    overall_reliability_min: validation.values.reliability_target,
-    readiness_min: validation.values.readiness_target,
+    readiness_min: validation.values.reliability_target,
+    end_availability_min: validation.values.readiness_target,
   };
 }

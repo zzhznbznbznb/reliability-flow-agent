@@ -14,6 +14,7 @@ import * as nested from "./flow/nested";
 import AgentPanel from "./components/AgentPanel";
 import Inspector from "./components/Inspector";
 import SimulationPanel from "./components/SimulationPanel";
+import SimulationReplay from "./components/SimulationReplay";
 import ProjectPanel from "./components/ProjectPanel";
 import {
   buildReliabilityNodes,
@@ -37,7 +38,10 @@ import {
   DEFAULT_RELIABILITY_STEP_UNIT,
   formatSimulationError,
   parseOptionalTarget,
+  optimizationStageParameters,
 } from "./simulation.js";
+import { configuredProcessDuration } from "./timeSemantics.js";
+import { buildSimulationReplay } from "./simulationReplay.js";
 
 const EDGE_COLORS = {
   normal: "#64748b",
@@ -64,7 +68,7 @@ const DEFAULT_SIMULATION_FORM = {
   failure_sampling: "time_to_failure",
   reliability_step: DEFAULT_RELIABILITY_STEP,
   reliability_step_unit: DEFAULT_RELIABILITY_STEP_UNIT,
-  max_iterations: "20",
+  samples_per_candidate: "20",
 };
 
 const AGENT_EVENT_TYPES = [
@@ -322,6 +326,7 @@ export default function App() {
   const [flowMode, setFlowMode] = useState(FLOW_MODE_EDIT);
   const [messages, setMessages] = useState(INITIAL_MESSAGES);
   const [agentSessionId, setAgentSessionId] = useState(null);
+  const [agentPanelCollapsed, setAgentPanelCollapsed] = useState(false);
   const [agentStatus, setAgentStatus] = useState("disconnected");
   const [agentBusy, setAgentBusy] = useState(false);
   const [currentTool, setCurrentTool] = useState(null);
@@ -340,11 +345,11 @@ export default function App() {
   const [simulationRunning, setSimulationRunning] = useState(false);
   const [simulationPhase, setSimulationPhase] = useState("idle");
   const [simulationResult, setSimulationResult] = useState(null);
+  const [simulationReplayIndex, setSimulationReplayIndex] = useState(0);
   const [simulationError, setSimulationError] = useState("");
   const [optimizationJobState, setOptimizationJobState] = useState(null);
   const [optimizationIterations, setOptimizationIterations] = useState([]);
   const [optimizationCatalog, setOptimizationCatalog] = useState([]);
-  const [optimizationSelectedIds, setOptimizationSelectedIds] = useState([]);
   const [optimizationLoading, setOptimizationLoading] = useState(false);
   const [optimizationBusy, setOptimizationBusy] = useState(false);
   const [optimizationApplying, setOptimizationApplying] = useState(false);
@@ -364,6 +369,7 @@ export default function App() {
   const agentEventSourceRef = useRef(null);
   const agentSessionPromiseRef = useRef(null);
   const agentTaskContextRef = useRef({});
+  const agentProposalTasksRef = useRef(new Set());
   const agentStateRef = useRef({});
   const agentStatusRef = useRef("disconnected");
   const agentLastSeqRef = useRef(0);
@@ -385,6 +391,19 @@ export default function App() {
     [project],
   );
 
+  const simulationReplay = useMemo(
+    () => buildSimulationReplay(simulationResult?.simulation),
+    [simulationResult],
+  );
+  const replayCounts = useMemo(
+    () => simulationReplay?.frames?.[simulationReplayIndex]?.counts || null,
+    [simulationReplay, simulationReplayIndex],
+  );
+
+  useEffect(() => {
+    setSimulationReplayIndex(0);
+  }, [simulationResult]);
+
   const reliabilityReadiness = useMemo(
     () => validateReliabilityReadiness(spec, reliability, project),
     [spec, reliability, project],
@@ -402,7 +421,6 @@ export default function App() {
         setProject({
           ...emptyProject(),
           ...parsed,
-          simulation_total_time: parsed.simulation_total_time ?? "",
         });
       } else {
         setProject(emptyProject());
@@ -504,6 +522,7 @@ export default function App() {
     }
     agentLastSeqRef.current = 0;
     agentTaskContextRef.current = {};
+    agentProposalTasksRef.current.clear();
     setAgentSessionId(null);
     setAgentBusy(false);
     setAgentStatus("disconnected");
@@ -646,6 +665,7 @@ export default function App() {
             onEditParameters: openNodeParameters,
             reliabilityByNode,
             unit: project.simulation_unit || "day",
+            replayCounts,
           },
         ),
       );
@@ -658,6 +678,7 @@ export default function App() {
     openNodeParameters,
     reliabilityByNode,
     project.simulation_unit,
+    replayCounts,
     setRfNodes,
   ]);
 
@@ -740,7 +761,6 @@ export default function App() {
       setOptimizationJobState(null);
       setOptimizationIterations([]);
       setOptimizationCatalog([]);
-      setOptimizationSelectedIds([]);
       setOptimizationError("");
       setMessages([
         ...INITIAL_MESSAGES,
@@ -872,7 +892,18 @@ export default function App() {
   }, []);
 
   const validateNow = useCallback(async () => {
-    if (!spec) return null;
+    if (!spec) {
+      const issue = {
+        severity: "error",
+        code: "missing_process",
+        message: "当前没有流程可校验，请先导入或创建流程。",
+      };
+      setIssues([issue]);
+      setValidationState("invalid");
+      setContentHash(null);
+      return { valid: false, issues: [issue], content_hash: null };
+    }
+    setValidationState("checking");
     try {
       const result = await api.validate(spec);
       setIssues(result.issues || []);
@@ -1406,8 +1437,9 @@ export default function App() {
     [agentSessionId, processId, refreshExperiments, viewingVersion],
   );
 
-  const startSimulation = useCallback(async () => {
+  const startSimulation = useCallback(async (options = {}) => {
     if (simulationRunning) return;
+    const prevalidated = options.validation || null;
     setSimulationOpen(true);
     setSimulationError("");
     setSimulationResult(null);
@@ -1427,8 +1459,11 @@ export default function App() {
         fail(projectError.message);
         return;
       }
-      if (!projectPayload.simulation_total_time) {
-        fail("仿真总时间必须大于 0。");
+      const simulationTotalTime = configuredProcessDuration(spec, reliability);
+      if (!Number.isFinite(simulationTotalTime) || simulationTotalTime <= 0) {
+        fail(
+          "流程块未配置有效总时间。请在子流程块的“子流程总时长”或任务节点的“持续时间”中填写大于 0 的值。",
+        );
         return;
       }
       if (!processId) {
@@ -1447,7 +1482,16 @@ export default function App() {
         fail("可靠性参数草稿尚未保存，请先点击“保存新版本”再继续。");
         return;
       }
-      if (validationState !== "valid") {
+      if (prevalidated && !prevalidated.valid) {
+        const firstIssue = (prevalidated.issues || [])[0];
+        fail(
+          firstIssue
+            ? `流程结构校验未通过：${firstIssue.message}`
+            : "流程结构校验未通过，请先修正校验问题。",
+        );
+        return;
+      }
+      if (!prevalidated && validationState !== "valid") {
         const validation = await validateNow();
         if (!validation || !validation.valid) {
           const firstIssue = (validation?.issues || [])[0];
@@ -1499,12 +1543,18 @@ export default function App() {
       const hasCompleteProjectTargets =
         projectPayload.reliability_target !== null &&
         projectPayload.readiness_target !== null;
+      const simulationProjectPayload = {
+        ...projectPayload,
+        simulation_total_time: simulationTotalTime,
+      };
       const payload = {
         entity_count: projectPayload.missile_count,
         simulation_unit: projectPayload.simulation_unit,
-        ...(hasCompleteProjectTargets ? { project: projectPayload } : {}),
+        ...(hasCompleteProjectTargets
+          ? { project: simulationProjectPayload }
+          : {}),
         simulation_start: simulationStart,
-        simulation_duration: projectPayload.simulation_total_time,
+        simulation_duration: simulationTotalTime,
         random_seed: randomSeed,
         failure_policy:
           simulationForm.failure_policy || "require_failure_exit",
@@ -1541,16 +1591,35 @@ export default function App() {
     viewingVersion,
   ]);
 
+  const validateAndRunSimulation = useCallback(async () => {
+    if (simulationRunning) return;
+    setSimulationOpen(true);
+    setSimulationError("");
+    setSimulationResult(null);
+    setSimulationPhase("preparing");
+
+    const validation = await validateNow();
+    if (!validation) {
+      setSimulationPhase("error");
+      setSimulationError("流程静态校验请求失败，请查看底部校验问题。");
+      return;
+    }
+    if (!validation.valid) {
+      const firstIssue = (validation.issues || [])[0];
+      setSimulationPhase("error");
+      setSimulationError(
+        firstIssue
+          ? `流程结构校验未通过：${firstIssue.message}`
+          : "流程结构校验未通过，请先修正校验问题。",
+      );
+      return;
+    }
+
+    await startSimulation({ validation });
+  }, [simulationRunning, startSimulation, validateNow]);
+
   const updateSimulationForm = useCallback((key, value) => {
     setSimulationForm((current) => ({ ...current, [key]: value }));
-  }, []);
-
-  const toggleOptimizationParameter = useCallback((parameterId) => {
-    setOptimizationSelectedIds((current) =>
-      current.includes(parameterId)
-        ? current.filter((item) => item !== parameterId)
-        : [...current, parameterId],
-    );
   }, []);
 
   const startOptimization = useCallback(async () => {
@@ -1591,21 +1660,15 @@ export default function App() {
       return;
     }
 
-    const selectedCatalog = optimizationCatalog.filter(
-      (parameter) =>
-        optimizationSelectedIds.includes(parameter.parameter_id) &&
-        parameter.optimizable &&
-        parameter.current_value !== null &&
-        parameter.current_value !== undefined,
-    );
-    if (selectedCatalog.length === 0) {
-      fail("请至少选择一个参与优化的参数。");
+    const { items: selectedCatalog, ready: optimizationParametersReady } = optimizationStageParameters(optimizationCatalog);
+    if (!optimizationParametersReady) {
+      fail("请先配置贮存和值班两个阶段的故障分布参数。");
       return;
     }
 
     const reliabilityTarget = parseOptionalTarget(
       project.reliability_target,
-      "装备使用可靠度目标",
+      "使用可用度目标",
     );
     const readinessTarget = parseOptionalTarget(
       project.readiness_target,
@@ -1629,9 +1692,9 @@ export default function App() {
       fail("导弹总数量必须是大于等于 1 的整数。");
       return;
     }
-    const maxIterations = Number(simulationForm.max_iterations);
-    if (!Number.isInteger(maxIterations) || maxIterations < 1) {
-      fail("优化执行轮数必须是大于等于 1 的整数。");
+    const samplesPerCandidate = Number(simulationForm.samples_per_candidate);
+    if (!Number.isInteger(samplesPerCandidate) || samplesPerCandidate < 1) {
+      fail("每组参数仿真次数 N 必须是大于等于 1 的整数。");
       return;
     }
     const simulationStart = Number(simulationForm.simulation_start ?? 0);
@@ -1640,8 +1703,8 @@ export default function App() {
       return;
     }
     const baseSeed = Number(simulationForm.random_seed);
-    if (!Number.isInteger(baseSeed) || baseSeed < 0) {
-      fail("随机种子必须是大于等于 0 的整数。");
+    if (String(simulationForm.random_seed ?? "").trim() === "" || !Number.isSafeInteger(baseSeed) || baseSeed < 0) {
+      fail("基础随机种子必须是 0 到 9007199254740991 之间的整数。");
       return;
     }
     const reliabilityStep = Number(simulationForm.reliability_step);
@@ -1666,14 +1729,14 @@ export default function App() {
         simulationForm.reliability_step_unit ||
         DEFAULT_RELIABILITY_STEP_UNIT,
       targets: {
-        overall_reliability_min: reliabilityTarget.value,
-        readiness_min: readinessTarget.value,
+        readiness_min: reliabilityTarget.value,
+        end_availability_min: readinessTarget.value,
       },
       parameters: selectedCatalog.map((parameter) => ({
         parameter_id: parameter.parameter_id,
         initial_value: Number(parameter.current_value),
       })),
-      max_iterations: maxIterations,
+      samples_per_candidate: samplesPerCandidate,
     };
 
     setOptimizationBusy(true);
@@ -1692,7 +1755,6 @@ export default function App() {
     latestVersion,
     optimizationBusy,
     optimizationCatalog,
-    optimizationSelectedIds,
     processId,
     project,
     reliabilityDraftDirty,
@@ -1757,14 +1819,12 @@ export default function App() {
     setOptimizationJobState(null);
     setOptimizationIterations([]);
     setOptimizationCatalog([]);
-    setOptimizationSelectedIds([]);
     setOptimizationError("");
   }, [processId, viewingVersion]);
 
   useEffect(() => {
     if (!processId || !viewingVersion || reliabilityStatus !== "bound") {
       setOptimizationCatalog([]);
-      setOptimizationSelectedIds([]);
       setOptimizationLoading(false);
       return undefined;
     }
@@ -1779,7 +1839,6 @@ export default function App() {
       .then((data) => {
         if (cancelled) return;
         setOptimizationCatalog(data.parameters || []);
-        setOptimizationSelectedIds([]);
       })
       .catch((error) => {
         if (cancelled) return;
@@ -1961,6 +2020,7 @@ export default function App() {
     const taskId = payload.task_id || null;
 
     if (type === "assistant_delta") {
+      if (agentProposalTasksRef.current.has(taskId)) return;
       const messageId = data.message_id || `assistant:${taskId || "task"}`;
       const delta = data.delta || "";
       if (!delta) return;
@@ -1992,6 +2052,12 @@ export default function App() {
     }
 
     if (type === "assistant_message") {
+      if (agentProposalTasksRef.current.has(taskId)) {
+        const section = (data.text || "").match(/(?:^|\n)#{1,4}\s*(?:需要|请).{0,20}确认[^\n]*\n([\s\S]*?)(?=\n#{1,4}\s|\n<details|$)/);
+        const question = section?.[1]?.split("\n").map((line) => line.replace(/^\s*(?:[-*]|\d+[.、])\s*/, "").replace(/\*\*/g, "").trim()).find((line) => /[？?]/.test(line) && !/[`{}]/.test(line));
+        if (question) setMessages((current) => [...current, { id: `question:${data.message_id}`, role: "assistant", text: question, taskId }]);
+        return;
+      }
       const messageId = data.message_id || `assistant:${taskId || "task"}`;
       const text = data.text || "";
       if (!text) return;
@@ -2019,59 +2085,17 @@ export default function App() {
     }
 
     if (type === "tool_start") {
-      const id = `tool:${data.tool_call_id || `${taskId}:${data.tool_name}`}`;
-      setMessages((current) => {
-        const existing = current.some((message) => message.id === id);
-        const next = {
-          id,
-          role: "tool",
-          toolName: data.tool_name,
-          toolCallId: data.tool_call_id,
-          status: "running",
-          summary: data.args_summary || {},
-          taskId,
-        };
-        return existing
-          ? current.map((message) =>
-              message.id === id ? { ...message, ...next } : message,
-            )
-          : [...current, next];
-      });
       setCurrentTool(data.tool_name || null);
       return;
     }
 
     if (type === "tool_end") {
-      const id = `tool:${data.tool_call_id || `${taskId}:${data.tool_name}`}`;
-      setMessages((current) => {
-        const next = {
-          status: data.is_error ? "error" : "completed",
-          durationMs: data.duration_ms,
-          summary: data.summary || {},
-        };
-        const existing = current.some((message) => message.id === id);
-        if (existing) {
-          return current.map((message) =>
-            message.id === id ? { ...message, ...next } : message,
-          );
-        }
-        return [
-          ...current,
-          {
-            id,
-            role: "tool",
-            toolName: data.tool_name,
-            toolCallId: data.tool_call_id,
-            taskId,
-            ...next,
-          },
-        ];
-      });
       setCurrentTool(null);
       return;
     }
 
     if (type === "requirement_analysis") {
+      if (data.valid === false) return;
       const messageId = `analysis:${taskId || "task"}`;
       setMessages((current) => {
         const next = {
@@ -2117,6 +2141,12 @@ export default function App() {
     }
 
     if (type === "process_ir") {
+      if (taskId && data.spec && isStructureValid(data.validation)) {
+        agentProposalTasksRef.current.add(taskId);
+        setMessages((current) => current.filter(
+          (message) => !(message.taskId === taskId && message.role === "assistant"),
+        ));
+      }
       const messageId = `proposal:process:${taskId || "task"}`;
       const baseProcessId =
         data.base_process_id ||
@@ -2226,6 +2256,7 @@ export default function App() {
 
     if (type === "error") {
       const code = data.code || "agent_error";
+      if (code === "requirement_analysis_invalid") return;
       const fatal = ["agent_timeout", "pi_process_exit", "prompt_failed"].includes(
         code,
       );
@@ -2250,11 +2281,15 @@ export default function App() {
       setAgentBusy(false);
       setCurrentTool(null);
       setAgentStatus(data.status === "completed" ? "idle" : data.status || "idle");
-      setMessages((current) =>
-        current.map((message) =>
+      setMessages((current) => {
+        const updated = current.map((message) =>
           message.streaming ? { ...message, streaming: false } : message,
-        ),
-      );
+        );
+        if (data.status === "completed" && !data.has_process_ir && !data.has_reliability_ir && !updated.some((message) => message.taskId === taskId && (message.role === "assistant" || message.role === "clarification" || message.role === "error"))) {
+          updated.push({ id: `incomplete:${taskId}`, role: "error", taskId, text: "暂时无法生成流程，请检查需求描述后重试。" });
+        }
+        return updated;
+      });
     }
   }, []);
 
@@ -2386,13 +2421,20 @@ export default function App() {
   ]);
 
   const handleAgentSend = useCallback(
-    async (text) => {
-      const command = text.trim();
-      if (!command || agentBusy) return;
+    async (input) => {
+      const text = typeof input === "string" ? input : input?.text || "";
+      const mermaidFile = typeof input === "object" ? input?.mermaidFile : null;
+      const instruction = text.trim();
+      const hasMermaidFile = Boolean(mermaidFile?.file);
+      if ((!instruction && !hasMermaidFile) || agentBusy) return;
+      const command = instruction || "请将附加 Mermaid 文件转换为流程图。";
+      const displayText = hasMermaidFile
+        ? `${instruction || "请转换为流程图。"}\n\n已附加 Mermaid 文件：${mermaidFile.name}`
+        : command;
       setAgentBusy(true);
       setAgentStatus("sending");
       setCurrentTool(null);
-      appendMessage("user", command);
+      appendMessage("user", displayText);
       const context = buildAgentContext();
       const taskContext = {
         processId,
@@ -2403,7 +2445,19 @@ export default function App() {
       };
       try {
         const sessionId = await ensureAgentSession();
-        const result = await api.sendAgentMessage(sessionId, command, context);
+        const attachmentIds = hasMermaidFile
+          ? [
+              (
+                await api.uploadAgentMermaid(sessionId, mermaidFile.file)
+              ).attachment_id,
+            ]
+          : [];
+        const result = await api.sendAgentMessage(
+          sessionId,
+          command,
+          context,
+          attachmentIds,
+        );
         if (result?.task_id) {
           agentTaskContextRef.current[result.task_id] = taskContext;
         }
@@ -2420,10 +2474,21 @@ export default function App() {
             setAgentSessionId(data.session_id);
             setAgentStatus("ready");
             openAgentEvents(data.session_id);
+            const attachmentIds = hasMermaidFile
+              ? [
+                  (
+                    await api.uploadAgentMermaid(
+                      data.session_id,
+                      mermaidFile.file,
+                    )
+                  ).attachment_id,
+                ]
+              : [];
             const result = await api.sendAgentMessage(
               data.session_id,
               command,
               context,
+              attachmentIds,
             );
             if (result?.task_id) {
               agentTaskContextRef.current[result.task_id] = taskContext;
@@ -2891,7 +2956,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className="workspace">
+      <div className={`workspace ${agentPanelCollapsed ? "agent-collapsed" : ""}`}>
         <AgentPanel
           messages={messages}
           busy={agentBusy}
@@ -2908,6 +2973,7 @@ export default function App() {
           onApplyReliabilityProposal={applyReliabilityProposal}
           onSaveReliabilityProposal={saveReliabilityProposal}
           reliabilityBusy={reliabilityBusy}
+          onCollapsedChange={setAgentPanelCollapsed}
         />
 
         <main className="canvas-column">
@@ -2930,7 +2996,7 @@ export default function App() {
             simulationOpen={simulationOpen}
             onSave={saveCurrentVersion}
             onRunSimulation={startSimulation}
-            onValidate={validateNow}
+            onValidateAndRun={validateAndRunSimulation}
             validating={validationState === "checking"}
             busy={busy}
             dirty={dirty || reliabilityDraftDirty}
@@ -2941,6 +3007,11 @@ export default function App() {
             <div className="canvas-lock-tip">
               画布已固定 · 滚轮上下浏览 · 点击模块编辑
             </div>
+            <SimulationReplay
+              replay={simulationReplay}
+              index={simulationReplayIndex}
+              onIndexChange={setSimulationReplayIndex}
+            />
             <div
               className="canvas-scroll"
               ref={canvasScrollRef}
@@ -3114,12 +3185,10 @@ export default function App() {
             optimizationJob={optimizationJobState}
             optimizationIterations={optimizationIterations}
             optimizationCatalog={optimizationCatalog}
-            optimizationSelectedIds={optimizationSelectedIds}
             optimizationLoading={optimizationLoading}
             optimizationBusy={optimizationBusy}
             optimizationApplying={optimizationApplying}
             optimizationError={optimizationError}
-            onToggleOptimizationParameter={toggleOptimizationParameter}
             onStartOptimization={startOptimization}
             onCancelOptimization={cancelOptimization}
             onApplyOptimization={applyOptimization}

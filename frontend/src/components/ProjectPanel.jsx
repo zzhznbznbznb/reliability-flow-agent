@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { PROJECT_FIELDS, SIMULATION_UNITS } from "../project.js";
 
 function shortHash(hash) {
@@ -31,12 +32,13 @@ export default function ProjectPanel({
   simulationOpen,
   onSave,
   onRunSimulation,
-  onValidate,
+  onValidateAndRun,
   validating = false,
   busy = false,
   dirty = false,
   simulationRunning = false,
 }) {
+  const [collapsed, setCollapsed] = useState(false);
   const historical = Boolean(
     processId && viewingVersion && viewingVersion !== latestVersion,
   );
@@ -90,7 +92,7 @@ export default function ProjectPanel({
   };
 
   return (
-    <section className="project-panel">
+    <section className={`project-panel ${collapsed ? "is-collapsed" : ""}`}>
       <div className="project-head">
         <div className="project-head-title">
           <span className="eyebrow">PROJECT PARAMETERS</span>
@@ -108,10 +110,15 @@ export default function ProjectPanel({
           <button
             type="button"
             className="button compact"
-            onClick={onValidate}
-            disabled={validating || busy}
+            onClick={onValidateAndRun}
+            disabled={validating || busy || simulationRunning}
+            title="先检查流程结构和仿真数据；数据完整后执行一次仿真"
           >
-            {validating ? "校验中…" : "校验流程"}
+            {simulationRunning
+              ? "仿真运行中…"
+              : validating
+                ? "校验中…"
+                : "校验并试运行"}
           </button>
           <button
             type="button"
@@ -134,9 +141,19 @@ export default function ProjectPanel({
           >
             {simulationOpen ? "仿真面板已打开" : "仿真面板"}
           </button>
+          <button
+            type="button"
+            className="button compact project-toggle"
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? "展开项目基本信息与仿真目标" : "折叠项目基本信息与仿真目标"}
+            onClick={() => setCollapsed((value) => !value)}
+          >
+            {collapsed ? "展开" : "折叠"}
+          </button>
         </div>
       </div>
 
+      {!collapsed && <div className="project-panel-body">
       <div className="project-process-switcher">
         <div className="field">
           <label htmlFor="active-process">当前流程</label>
@@ -163,10 +180,9 @@ export default function ProjectPanel({
       </div>
 
       <div className="project-grid project-grid-all">
-        {PROJECT_FIELDS.filter(
-          (field) => field.key !== "simulation_total_time",
-        ).map(renderField)}
+        {PROJECT_FIELDS.map(renderField)}
       </div>
+      </div>}
     </section>
   );
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import hashlib
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -22,6 +23,7 @@ from app.optimization.models import (
     OptimizationIterationSummary,
     OptimizationJobManifest,
     OptimizationParameterSnapshot,
+    OptimizationSampleRecord,
     OptimizationRequest,
     OptimizationStatus,
 )
@@ -55,6 +57,11 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _availability_for_target(targets, overall) -> float | None:
+    """Keep historical time targets distinct from new cutoff targets."""
+    return overall.end_availability if targets.end_availability_min is not None else overall.readiness
+
+
 def _simulation_config(
     request: OptimizationRequest,
     manifest: OptimizationJobManifest,
@@ -70,6 +77,15 @@ def _simulation_config(
         reliability_step_unit=request.reliability_step_unit,
         simulation_unit=request.simulation_unit,
     )
+
+
+def _derived_seed(base_seed: int, sample_index: int) -> int:
+    """Use the same deterministic sample seeds for every candidate."""
+
+    payload = f"rfa-optimization-sample/2|{base_seed}|{sample_index}"
+    return int.from_bytes(
+        hashlib.blake2b(payload.encode("utf-8"), digest_size=8).digest(), "big"
+    ) & ((1 << 63) - 1)
 
 
 def _process_spec(process: ProcessDocument) -> ProcessSpec:
@@ -106,12 +122,16 @@ def _summary_from_record(
         parameters=record.parameters,
         overall_reliability=record.overall_reliability,
         readiness=record.readiness,
+        end_availability=record.end_availability,
+        end_availability_time=record.evaluation.overall.end_availability_time,
+        end_availability_basis=record.evaluation.overall.end_availability_basis,
         met=record.met,
         score=record.score,
         best=best,
         window_truncated=record.window_truncated,
         pending_entity_count=record.pending_entity_count,
         open_repair_count=record.open_repair_count,
+        sample_count=record.sample_count,
     )
 
 
@@ -235,6 +255,7 @@ class OptimizationJobManager:
             reliability_revision=reliability.revision,
             reliability_hash=compute_reliability_hash(reliability),
             base_seed=request.base_seed,
+            seed_strategy="common_samples_v2",
             simulation_unit=request.simulation_unit,
             entity_count=request.entity_count,
             simulation_start=time_plan.simulation_start,
@@ -242,9 +263,11 @@ class OptimizationJobManager:
             simulation_total_time=time_plan.total_duration,
             time_plan=time_plan.as_dict(),
             targets=request.targets,
+            metric_semantics_version=METRIC_SEMANTICS_VERSION,
             selected_parameters=selected_definitions,
             initial_parameters=initial_snapshots,
             max_iterations=request.max_iterations,
+            samples_per_candidate=request.samples_per_candidate,
         )
         self.store.create_job(manifest)
         self._executor.submit(
@@ -299,12 +322,18 @@ class OptimizationJobManager:
                 definitions=selected_definitions,
                 initial_values=initial_values,
                 targets=request.targets,
-                max_iterations=request.max_iterations,
+                max_iterations=request.max_iterations or 0,
             )
             current_values = dict(initial_values)
             stop_reason: str | None = None
 
-            for iteration in range(1, request.max_iterations + 1):
+            iteration = 0
+            while True:
+                iteration += 1
+                if request.max_iterations is not None and iteration > request.max_iterations:
+                    stop_reason = STOP_SEARCH_BUDGET_EXHAUSTED
+                    manifest.status = "completed"
+                    break
                 if (
                     job_id in self._cancel_requests
                     or self.store.get_manifest(job_id).cancel_requested
@@ -339,31 +368,79 @@ class OptimizationJobManager:
                     candidate_reliability,
                     simulation_unit=request.simulation_unit,
                 )
-                simulation, evaluation, explanation = simulate_and_evaluate(
-                    candidate_process,
-                    candidate_reliability,
-                    config,
-                    evaluation_targets=request.targets.to_evaluation_targets()
-                    if hasattr(request.targets, "to_evaluation_targets")
-                    else self._evaluation_targets(request),
-                )
+                samples: list[OptimizationSampleRecord] = []
+                explanation = ""
+                manifest.current_iteration = iteration
+                manifest.current_sample = 0
+                manifest.current_sample_target = request.samples_per_candidate
+                self.store.save_manifest(manifest)
+                for sample_index in range(1, request.samples_per_candidate + 1):
+                    if (
+                        job_id in self._cancel_requests
+                        or self.store.get_manifest(job_id).cancel_requested
+                    ):
+                        stop_reason = STOP_USER_CANCELLED
+                        manifest.status = "cancelled"
+                        break
+                    sample_config = config.model_copy(
+                        update={
+                            "random_seed": _derived_seed(
+                                request.base_seed, sample_index
+                            )
+                        }
+                    )
+                    simulation, evaluation, explanation = simulate_and_evaluate(
+                        candidate_process,
+                        candidate_reliability,
+                        sample_config,
+                        evaluation_targets=request.targets.to_evaluation_targets()
+                        if hasattr(request.targets, "to_evaluation_targets")
+                        else self._evaluation_targets(request),
+                    )
+                    overall = evaluation.overall
+                    samples.append(
+                        OptimizationSampleRecord(
+                            sample_index=sample_index,
+                            random_seed=sample_config.random_seed,
+                            overall_reliability=overall.overall_reliability,
+                            readiness=overall.readiness,
+                            end_availability=overall.end_availability,
+                            simulation=simulation,
+                            evaluation=evaluation,
+                        )
+                    )
+                    manifest.current_sample = sample_index
+                    manifest.completed_simulations += 1
+                    self.store.save_manifest(manifest)
+                if manifest.status == "cancelled":
+                    break
+                # The record retains the last full sample for compatibility;
+                # candidate metrics below are means across every saved sample.
+                simulation = samples[-1].simulation
+                evaluation = samples[-1].evaluation
                 cutoff = _cutoff_state(simulation)
                 if manifest.runtime_semantic_version is None:
                     manifest.runtime_semantic_version = (
                         simulation.runtime_semantic_version
                     )
-                overall = evaluation.overall
+                overall_reliability = sum(item.overall_reliability for item in samples) / len(samples)
+                readiness_values = [item.readiness for item in samples if item.readiness is not None]
+                end_availability_values = [item.end_availability for item in samples if item.end_availability is not None]
+                readiness = sum(readiness_values) / len(readiness_values) if readiness_values else None
+                end_availability = sum(end_availability_values) / len(end_availability_values) if end_availability_values else None
                 improved, score, met = search.observe(
                     values=current_values,
-                    overall_reliability=overall.overall_reliability,
-                    readiness=overall.readiness,
+                    overall_reliability=overall_reliability,
+                    readiness=readiness,
+                    end_availability=end_availability,
                 )
                 best = bool(search.last_was_best)
                 record = OptimizationIterationRecord(
                     iteration_index=iteration,
+                    metric_semantics_version=manifest.metric_semantics_version,
                     parameters=snapshots,
-                    random_seed=request.base_seed,
-                    simulation_config=config.model_dump(
+                    random_seed=samples[-1].random_seed,
+                    simulation_config=sample_config.model_dump(
                         mode="json", by_alias=True
                     ),
                     simulation_start=config.simulation_start,
@@ -372,9 +449,9 @@ class OptimizationJobManager:
                     simulation=simulation,
                     evaluation=evaluation,
                     explanation=explanation,
-                    overall_reliability=overall.overall_reliability,
-                    readiness=overall.readiness,
-                    end_availability=overall.end_availability,
+                    overall_reliability=overall_reliability,
+                    readiness=readiness,
+                    end_availability=end_availability,
                     target_results=evaluation.targets,
                     met=met,
                     score=score.as_list(),
@@ -395,8 +472,9 @@ class OptimizationJobManager:
                     window_truncated=bool(cutoff["window_truncated"]),
                     pending_entity_count=int(cutoff["pending_entity_count"]),
                     open_repair_count=int(cutoff["open_repair_count"]),
+                    sample_count=len(samples),
+                    samples=samples,
                 )
-                self.store.save_iteration(job_id, record)
                 summary = _summary_from_record(record, best=best)
                 manifest.current_iteration = iteration
                 manifest.completed_iterations = iteration
@@ -405,11 +483,19 @@ class OptimizationJobManager:
                     manifest.best_iteration = iteration
                     manifest.best_parameters = snapshots
                     manifest.best_overall_reliability = (
-                        overall.overall_reliability
+                        overall_reliability
                     )
-                    manifest.best_readiness = overall.readiness
+                    manifest.best_readiness = readiness
+                    manifest.best_end_availability = end_availability
+                manifest.current_sample = 0
+                manifest.current_sample_target = 0
                 manifest.status = "running"
                 self.store.save_manifest(manifest)
+
+                if met:
+                    stop_reason = "targets_met"
+                    manifest.status = "completed"
+                    break
 
                 if search.finished:
                     stop_reason = search.stop_reason
@@ -487,6 +573,7 @@ class OptimizationJobManager:
         return EvaluationTargets(
             overall_reliability_min=request.targets.overall_reliability_min,
             readiness_min=request.targets.readiness_min,
+            end_availability_min=request.targets.end_availability_min,
         )
 
     def apply(
@@ -503,7 +590,16 @@ class OptimizationJobManager:
         index = request.iteration_index or manifest.best_iteration
         if index is None:
             raise OptimizationNotFound(f"{job_id}#iteration")
-        record = self.store.get_iteration(job_id, index)
+        iteration = next(
+            (
+                item
+                for item in manifest.iterations
+                if item.iteration_index == index
+            ),
+            None,
+        )
+        if iteration is None:
+            raise OptimizationNotFound(f"{job_id}#iteration")
         process = self.process_store.get(
             manifest.process_id, manifest.process_version
         )
@@ -519,7 +615,7 @@ class OptimizationJobManager:
             )
 
         candidate_process, candidate_reliability, process_changed = (
-            apply_parameters(process, reliability, record.parameters)
+            apply_parameters(process, reliability, iteration.parameters)
         )
         validate_candidate(
             candidate_process,

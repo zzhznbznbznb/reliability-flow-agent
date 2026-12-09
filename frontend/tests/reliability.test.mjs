@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { isTestNodeName } from "../src/timeSemantics.js";
+
+test("qualified test and inspection names are recognized", () => {
+  for (const name of ["测试（贮存阶段）", "值班检测", "设备检验", "故障检查", "功能试验"]) {
+    assert.equal(isTestNodeName(name), true, name);
+  }
+  assert.equal(isTestNodeName("贮存活动"), false);
+  assert.equal(isTestNodeName("维修（装舰后测试）"), false);
+});
 
 import {
   buildReliabilityNodes,

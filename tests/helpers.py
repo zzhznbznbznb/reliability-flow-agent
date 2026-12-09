@@ -206,7 +206,7 @@ def failure_process_dict() -> dict[str, Any]:
             {
                 "id": "inspect",
                 "type": "task",
-                "name": "检测",
+                "name": "运行活动",
                 "duration": 1,
                 "status_on_enter": "operational",
                 "outcomes": [

@@ -212,10 +212,8 @@ def validate_requirement_analysis(
         children_by_parent.setdefault(step.parent_id, []).append(step)
 
     def _is_test_step(step: RequirementStep) -> bool:
-        text = (step.name or "").strip()
-        if "场" in text:
-            return False
-        return "检测" in text or text.endswith("测试")
+        from app.domain.time_semantics import is_test_name
+        return is_test_name(step.name)
 
     def _is_repair_step(step: RequirementStep) -> bool:
         text = f"{step.id} {step.name}".lower()

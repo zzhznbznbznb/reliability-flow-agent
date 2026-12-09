@@ -60,7 +60,13 @@ def _manifest_payload(manifest: OptimizationJobManifest) -> dict[str, Any]:
         "status": manifest.status,
         "current_iteration": manifest.current_iteration,
         "max_iterations": manifest.max_iterations,
+        "samples_per_candidate": manifest.samples_per_candidate,
+        "base_seed": manifest.base_seed,
+        "seed_strategy": manifest.seed_strategy,
         "completed_iterations": manifest.completed_iterations,
+        "completed_simulations": manifest.completed_simulations,
+        "current_sample": manifest.current_sample,
+        "current_sample_target": manifest.current_sample_target,
         "iteration_summaries": [
             item.model_dump(mode="json") for item in manifest.iterations
         ],
@@ -70,6 +76,7 @@ def _manifest_payload(manifest: OptimizationJobManifest) -> dict[str, Any]:
         ],
         "best_overall_reliability": manifest.best_overall_reliability,
         "best_readiness": manifest.best_readiness,
+        "best_end_availability": manifest.best_end_availability,
         "initial_parameters": [
             item.model_dump(mode="json") for item in manifest.initial_parameters
         ],
@@ -88,6 +95,7 @@ def _manifest_payload(manifest: OptimizationJobManifest) -> dict[str, Any]:
             for item in manifest.selected_parameters
         ],
         "simulation_start": manifest.simulation_start,
+        "simulation_unit": manifest.simulation_unit,
         "simulation_end": manifest.simulation_end,
         "simulation_total_time": manifest.simulation_total_time,
         "time_plan": manifest.time_plan,
