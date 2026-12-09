@@ -340,6 +340,7 @@ export default function AgentPanel({
   onApplyReliabilityProposal,
   onSaveReliabilityProposal,
   reliabilityBusy,
+  onCollapsedChange,
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [input, setInput] = useState("");
@@ -420,7 +421,13 @@ export default function AgentPanel({
             className="button compact agent-toggle"
             aria-expanded={!collapsed}
             aria-label={collapsed ? "展开 Agent 对话" : "折叠 Agent 对话"}
-            onClick={() => setCollapsed((value) => !value)}
+            onClick={() =>
+              setCollapsed((value) => {
+                const next = !value;
+                onCollapsedChange?.(next);
+                return next;
+              })
+            }
           >
             {collapsed ? "展开" : "折叠"}
           </button>

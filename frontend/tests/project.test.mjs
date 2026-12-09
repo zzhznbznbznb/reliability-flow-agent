@@ -163,6 +163,8 @@ test("agent and project panels expose accessible collapse controls", () => {
   assert.match(agentPanelSource, /aria-expanded=\{!collapsed\}/);
   assert.match(projectPanelSource, /折叠项目基本信息与仿真目标/);
   assert.match(projectPanelSource, /aria-expanded=\{!collapsed\}/);
+  assert.match(appSource, /agentPanelCollapsed/);
+  assert.match(appSource, /agent-collapsed/);
 });
 
 test("using the template replaces the input and never sends automatically", () => {

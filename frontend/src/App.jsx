@@ -326,6 +326,7 @@ export default function App() {
   const [flowMode, setFlowMode] = useState(FLOW_MODE_EDIT);
   const [messages, setMessages] = useState(INITIAL_MESSAGES);
   const [agentSessionId, setAgentSessionId] = useState(null);
+  const [agentPanelCollapsed, setAgentPanelCollapsed] = useState(false);
   const [agentStatus, setAgentStatus] = useState("disconnected");
   const [agentBusy, setAgentBusy] = useState(false);
   const [currentTool, setCurrentTool] = useState(null);
@@ -2955,7 +2956,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className="workspace">
+      <div className={`workspace ${agentPanelCollapsed ? "agent-collapsed" : ""}`}>
         <AgentPanel
           messages={messages}
           busy={agentBusy}
@@ -2972,6 +2973,7 @@ export default function App() {
           onApplyReliabilityProposal={applyReliabilityProposal}
           onSaveReliabilityProposal={saveReliabilityProposal}
           reliabilityBusy={reliabilityBusy}
+          onCollapsedChange={setAgentPanelCollapsed}
         />
 
         <main className="canvas-column">

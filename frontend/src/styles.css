@@ -198,6 +198,33 @@ code {
   border-bottom: 0;
 }
 
+/* A collapsed Agent remains as a narrow left rail so it can be reopened. */
+.workspace.agent-collapsed {
+  grid-template-columns: 44px minmax(0, 1fr) 260px;
+}
+
+.workspace.agent-collapsed .agent-panel {
+  width: 44px;
+}
+
+.workspace.agent-collapsed .agent-panel .agent-header {
+  justify-content: center;
+  padding: 8px 4px;
+}
+
+.workspace.agent-collapsed .agent-identity {
+  display: none;
+}
+
+.workspace.agent-collapsed .agent-header-actions {
+  width: 100%;
+  justify-content: center;
+}
+
+.workspace.agent-collapsed .agent-header-actions .danger {
+  display: none;
+}
+
 .agent-identity {
   display: flex;
   gap: 11px;
