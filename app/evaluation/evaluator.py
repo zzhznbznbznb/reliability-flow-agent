@@ -762,33 +762,17 @@ def evaluate_simulation(
             },
         )
 
-    # Equipment availability uses a fixed storage + duty snapshot when those
-    # stages exist. Generic processes retain the historical simulation cutoff.
-    stages = [node for node in process_node_map.values() if node.type == "subprocess"]
-    storage = [node for node in stages if "贮存" in node.name or "storage" in node.id.lower()]
-    duty = [node for node in stages if "值班" in node.name or "duty" in node.id.lower()]
-    fixed_period = bool(storage or duty)
+    # Equipment availability is a state snapshot at the end of the actual
+    # process-block window. Formal simulations and optimization both derive
+    # this window from the Process IR, so the evaluator must not substitute a
+    # storage+duty-only cutoff.
     cutoff = result.simulation_end
     basis = "simulation_end_snapshot"
     availability_evaluable = n_total > 0
-    if fixed_period:
-        basis = "storage_duty_snapshot"
-        if (len(storage) != 1 or len(duty) != 1 or storage[0].subflow is None
-                or duty[0].subflow is None or storage[0].subflow.total_duration is None
-                or duty[0].subflow.total_duration is None):
-            cutoff = None
-            availability_evaluable = False
-            warn("availability_period_missing", "system", "无法唯一确定贮存和值班阶段总时长，装备完好率不可评价。")
-        else:
-            cutoff = (result.simulation_start + storage[0].subflow.total_duration
-                      + duty[0].subflow.total_duration)
-            if cutoff > result.simulation_end + 1e-9:
-                availability_evaluable = False
-                warn("availability_cutoff_outside_simulation", "system", "贮存期与值班期之和超过仿真窗口，装备完好率不可评价。", details={"cutoff": cutoff, "simulation_end": result.simulation_end})
 
     confirmed_failure_ids = set()
     snapshot_repairs = set()
-    if fixed_period and availability_evaluable and cutoff is not None:
+    if availability_evaluable and cutoff is not None:
         # Exclude events exactly at the boundary, as in runtime [start, end).
         for entity in entities:
             for record in entity.failure_records:
@@ -801,10 +785,6 @@ def evaluate_simulation(
                     if (record.repair_start_time is not None and record.repair_start_time < cutoff
                             and (record.repair_end_time is None or record.repair_end_time >= cutoff)):
                         snapshot_repairs.add(entity.entity_id)
-    elif not fixed_period and availability_evaluable:
-        confirmed_failure_ids = {entity.entity_id for entity in entities if any(
-            record.detected and not record.repaired for record in entity.failure_records)}
-        snapshot_repairs = set(active_repairs) & confirmed_failure_ids
     end_failed_ids = confirmed_failure_ids
     end_repairing_ids = snapshot_repairs
     end_unavailable_ids = end_failed_ids | end_repairing_ids

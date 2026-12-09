@@ -115,14 +115,16 @@ def test_optimization_runs_one_simulation_per_iteration_and_saves_full_records(
         manifest = json.loads(
             (job_dir / "manifest.json").read_text(encoding="utf-8")
         )
-        assert manifest["simulation_total_time"] >= manifest["time_plan"]["base_duration"] * 1.2
+        assert manifest["simulation_total_time"] == manifest["time_plan"]["base_duration"]
         assert manifest["time_plan"]["base_duration"] > 60
-        assert manifest["time_plan"]["safety_factor"] == 1.2
+        assert manifest["time_plan"]["safety_factor"] == 1.0
         assert manifest["time_plan"]["unit"] == "day"
         assert manifest["metric_semantics_version"] == "usage-availability-readiness/1.0"
         iteration_summaries = manifest["iterations"]
         assert len(iteration_summaries) == 2
         first = iteration_summaries[0]
+        assert first["end_availability_time"] == manifest["simulation_end"]
+        assert first["end_availability_basis"] == "simulation_end_snapshot"
         assert manifest["runtime_semantic_version"] == "stepwise-exponential-conditional/3.0"
         assert result["runtime_semantic_version"] == manifest["runtime_semantic_version"]
         assert first["window_truncated"] in {True, False}

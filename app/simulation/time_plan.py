@@ -17,7 +17,6 @@ unbounded loop execution plus hard cutoff/guard limits.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,7 +34,9 @@ from app.simulation.time_cycles import (
     strongly_connected_components,
 )
 
-SAFETY_FACTOR = 1.2
+# Kept in the serialized time-plan shape for compatibility with existing
+# manifests. New optimization windows use the exact process-block duration.
+SAFETY_FACTOR = 1.0
 MAX_EXACT_CYCLE_NODES = 20
 MAX_CYCLE_ENUMERATIONS = 50_000
 
@@ -698,9 +699,10 @@ def build_time_plan(
             "正常流程结构估算出的基础时间为 0，无法自动生成仿真总时长。",
         )
 
-    estimated_duration = float(
-        math.ceil(scope.base_duration * SAFETY_FACTOR - 1e-12)
-    )
+    # The formal simulation uses the configured process-block duration as its
+    # authoritative window. Optimization must use the same window so that its
+    # end-of-period readiness metric is evaluated at the same instant.
+    estimated_duration = float(scope.base_duration)
     if estimated_duration <= 0:
         raise TimePlanError(
             "zero_duration_time_plan",

@@ -395,10 +395,12 @@ def test_simulation_cutoff_exits_open_duty_parent_to_process_end() -> None:
     assert evaluation.overall.completed_entity_count == 5
     assert evaluation.overall.ongoing_end_count == 0
     assert evaluation.overall.unknown_end_count == 0
-    # The snapshot remains unevaluable because no finite duty duration is configured.
-    assert evaluation.overall.end_available_count is None
-    assert evaluation.overall.end_availability is None
-    assert any(w.code == "availability_period_missing" for w in evaluation.warnings)
+    # The snapshot uses the actual process simulation window even when a stage
+    # does not declare a separate total duration.
+    assert evaluation.overall.end_available_count == 5
+    assert evaluation.overall.end_availability == 1.0
+    assert evaluation.overall.end_availability_time == 100
+    assert not any(w.code == "availability_period_missing" for w in evaluation.warnings)
     assert evaluation.overall.overall_reliability == 1.0
 
 
@@ -417,7 +419,8 @@ def test_metric_formulas_are_unchanged() -> None:
     assert overall.overall_reliability == 1.0 - (
         overall.ever_failed_entity_count / overall.entity_count
     )
-    assert overall.end_availability is None  # duty duration is not configured
+    assert overall.end_availability is not None  # snapshot uses simulation_end
+    assert overall.end_availability_time == 80
     assert overall.readiness == overall.total_available_time / (
         horizon * overall.entity_count
     )

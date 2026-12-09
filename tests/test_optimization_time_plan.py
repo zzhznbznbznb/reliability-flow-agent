@@ -202,8 +202,8 @@ def test_stage_total_duration_is_atomic() -> None:
     process, reliability = _stage_documents(total_duration=30)
     plan = build_time_plan(process, reliability)
     assert plan.base_duration == 30
-    assert plan.total_duration == 36
-    assert plan.simulation_end == 36
+    assert plan.total_duration == 30
+    assert plan.simulation_end == 30
     assert plan.status == "ok"
     assert [(item.node_id, item.duration) for item in plan.contributions] == [
         ("sub_storage", 30.0)
@@ -214,7 +214,7 @@ def test_stage_without_total_duration_is_estimated_with_warning() -> None:
     process, reliability = _stage_documents(total_duration=None)
     plan = build_time_plan(process, reliability)
     assert plan.base_duration == 11
-    assert plan.total_duration == 14
+    assert plan.total_duration == 11
     assert plan.status == "approximate"
     assert any("total_duration" in item for item in plan.warnings)
 
@@ -226,7 +226,7 @@ def test_branching_process_uses_longest_path() -> None:
     plan = build_time_plan(process, None)
     # start -> prepare(1) -> route -> slow_task(5) -> end
     assert plan.base_duration == 6
-    assert plan.total_duration == 8
+    assert plan.total_duration == 6
     assert plan.longest_path_node_ids == [
         "start",
         "prepare",
@@ -240,7 +240,7 @@ def test_detection_repair_cycle_is_estimated() -> None:
     process = _repair_loop_process(repair_durations=[3.0])
     plan = build_time_plan(process, None)
     assert plan.base_duration == 3
-    assert plan.total_duration == 4
+    assert plan.total_duration == 3
     assert len(plan.cycle_regions) == 1
     assert plan.cycle_regions[0].duration == 3
     assert plan.cycle_regions[0].method == "simple_cycle"
@@ -255,7 +255,7 @@ def test_transport_fault_repair_cycle_is_estimated() -> None:
     )
     plan = build_time_plan(process, None)
     assert plan.base_duration == 5
-    assert plan.total_duration == 6
+    assert plan.total_duration == 5
 
 
 def test_load_ship_detection_repair_cycle_is_estimated() -> None:
@@ -268,7 +268,7 @@ def test_load_ship_detection_repair_cycle_is_estimated() -> None:
     )
     plan = build_time_plan(process, None)
     assert plan.base_duration == 6
-    assert plan.total_duration == 8
+    assert plan.total_duration == 6
 
 
 def test_storage_subflow_internal_cycle_is_estimated() -> None:
@@ -345,7 +345,7 @@ def test_multiple_sequential_cycle_regions_are_estimated_separately() -> None:
     )
     plan = build_time_plan(process, None)
     assert plan.base_duration == 7
-    assert plan.total_duration == 9
+    assert plan.total_duration == 7
     assert len(plan.cycle_regions) == 2
 
 
@@ -383,7 +383,7 @@ def test_nested_without_stage_is_recursive_without_double_counting() -> None:
     )
     plan = build_time_plan(process, None)
     assert plan.base_duration == 5
-    assert plan.total_duration == 6
+    assert plan.total_duration == 5
     assert [(item.node_id, item.scope_path) for item in plan.contributions] == [
         ("inner", ["sub"]),
         ("after", []),
@@ -395,7 +395,7 @@ def test_simulation_unit_is_preserved_without_conversion() -> None:
     plan = build_time_plan(process, None, simulation_unit="hour")
     assert plan.unit == "hour"
     assert plan.base_duration == 3
-    assert plan.total_duration == 4
+    assert plan.total_duration == 3
 
 
 def test_test_nodes_ignore_legacy_duration_and_test_time() -> None:
@@ -470,5 +470,5 @@ def test_unsupported_cycle_is_no_longer_rejected() -> None:
     )
     plan = build_time_plan(process, None)
     assert plan.base_duration == 0.9
-    assert plan.total_duration == 2
+    assert plan.total_duration == 0.9
     assert plan.cycle_regions[0].duration == 0.4
