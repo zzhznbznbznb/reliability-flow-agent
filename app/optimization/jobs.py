@@ -475,7 +475,6 @@ class OptimizationJobManager:
                     sample_count=len(samples),
                     samples=samples,
                 )
-                self.store.save_iteration(job_id, record)
                 summary = _summary_from_record(record, best=best)
                 manifest.current_iteration = iteration
                 manifest.completed_iterations = iteration
@@ -591,7 +590,16 @@ class OptimizationJobManager:
         index = request.iteration_index or manifest.best_iteration
         if index is None:
             raise OptimizationNotFound(f"{job_id}#iteration")
-        record = self.store.get_iteration(job_id, index)
+        iteration = next(
+            (
+                item
+                for item in manifest.iterations
+                if item.iteration_index == index
+            ),
+            None,
+        )
+        if iteration is None:
+            raise OptimizationNotFound(f"{job_id}#iteration")
         process = self.process_store.get(
             manifest.process_id, manifest.process_version
         )
@@ -607,7 +615,7 @@ class OptimizationJobManager:
             )
 
         candidate_process, candidate_reliability, process_changed = (
-            apply_parameters(process, reliability, record.parameters)
+            apply_parameters(process, reliability, iteration.parameters)
         )
         validate_candidate(
             candidate_process,
