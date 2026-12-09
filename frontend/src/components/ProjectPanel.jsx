@@ -95,7 +95,6 @@ export default function ProjectPanel({
     <section className={`project-panel ${collapsed ? "is-collapsed" : ""}`}>
       <div className="project-head">
         <div className="project-head-title">
-          <span className="eyebrow">PROJECT PARAMETERS</span>
           <h2>项目基本信息与仿真目标</h2>
         </div>
         <div className="project-head-actions">
@@ -174,9 +173,6 @@ export default function ProjectPanel({
             ))}
           </select>
         </div>
-        <p className="help">
-          切换流程会加载该流程自己的 Process IR、Reliability IR 和实验记录；新建流程图从空白画布开始。
-        </p>
       </div>
 
       <div className="project-grid project-grid-all">

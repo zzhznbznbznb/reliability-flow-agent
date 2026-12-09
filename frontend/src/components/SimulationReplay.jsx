@@ -26,9 +26,6 @@ export default function SimulationReplay({ replay, index, onIndexChange }) {
         <span>{formatNumber(replay.simulationStart, 2)}</span>
         <span>{formatNumber(replay.simulationEnd, 2)}</span>
       </div>
-      <p className="simulation-replay-help">
-        拖动轨迹查看各流程块的累计进/出数量；数据只保留在当前页面内，不写入持久化存储。
-      </p>
     </section>
   );
 }
