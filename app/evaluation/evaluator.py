@@ -834,21 +834,14 @@ def evaluate_simulation(
     total_unavailable_time = sum(
         entity.unavailable_time for entity in entities
     )
-    readiness = (
-        total_available_time / horizon_total
-        if horizon_total > 0
-        else None
-    )
     mean_entity_availability = (
-        sum(
-            entity.available_time / horizon
-            for entity in entities
-            if horizon > 0
-        )
-        / n_total
+        total_available_time / horizon_total
         if horizon > 0
         else None
     )
+    # Usage availability is explicitly the arithmetic mean of each entity's
+    # available-time ratio, using the full simulation window as denominator.
+    readiness = mean_entity_availability
 
     overall = OverallMetrics(
         entity_count=n_total,

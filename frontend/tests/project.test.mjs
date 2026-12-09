@@ -25,7 +25,7 @@ test("empty project reports every missing field", () => {
   assert.deepEqual(result.missing, [
     "项目名称",
     "项目描述",
-    "目标值（装备使用可靠度或装备完好率至少一个）",
+    "目标值（使用可用度或战备完好率至少一个）",
     "导弹总数量",
   ]);
 });
@@ -108,7 +108,7 @@ test("project payload and targets are derived from the same values", () => {
   assert.equal(payload.missile_count, 10);
   assert.equal(payload.simulation_unit, "day");
   assert.deepEqual(buildTargetsFromProject(validProject), {
-    overall_reliability_min: 0.9,
+    readiness_min: 0.9,
     end_availability_min: 0.85,
   });
 });
@@ -206,8 +206,8 @@ test("simulation panel simplifies time plan and optimization summary", () => {
   assert.doesNotMatch(simulationPanelSource, /循环区域/);
   assert.doesNotMatch(simulationPanelSource, /单次通过时间/);
   assert.doesNotMatch(simulationPanelSource, /<ExperimentHistory/);
-  assert.match(simulationPanelSource, /平均装备使用可靠度/);
-  assert.match(simulationPanelSource, /平均装备完好率/);
+  assert.match(simulationPanelSource, /平均使用可用度/);
+  assert.match(simulationPanelSource, /平均战备完好率/);
   assert.match(simulationPanelSource, /最优值/);
   assert.match(simulationPanelSource, /轮平均值/);
 });

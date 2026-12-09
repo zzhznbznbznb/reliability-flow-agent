@@ -14,6 +14,7 @@ import * as nested from "./flow/nested";
 import AgentPanel from "./components/AgentPanel";
 import Inspector from "./components/Inspector";
 import SimulationPanel from "./components/SimulationPanel";
+import SimulationReplay from "./components/SimulationReplay";
 import ProjectPanel from "./components/ProjectPanel";
 import {
   buildReliabilityNodes,
@@ -40,6 +41,7 @@ import {
   optimizationStageParameters,
 } from "./simulation.js";
 import { configuredProcessDuration } from "./timeSemantics.js";
+import { buildSimulationReplay } from "./simulationReplay.js";
 
 const EDGE_COLORS = {
   normal: "#64748b",
@@ -342,6 +344,7 @@ export default function App() {
   const [simulationRunning, setSimulationRunning] = useState(false);
   const [simulationPhase, setSimulationPhase] = useState("idle");
   const [simulationResult, setSimulationResult] = useState(null);
+  const [simulationReplayIndex, setSimulationReplayIndex] = useState(0);
   const [simulationError, setSimulationError] = useState("");
   const [optimizationJobState, setOptimizationJobState] = useState(null);
   const [optimizationIterations, setOptimizationIterations] = useState([]);
@@ -386,6 +389,19 @@ export default function App() {
     () => validateProject(project),
     [project],
   );
+
+  const simulationReplay = useMemo(
+    () => buildSimulationReplay(simulationResult?.simulation),
+    [simulationResult],
+  );
+  const replayCounts = useMemo(
+    () => simulationReplay?.frames?.[simulationReplayIndex]?.counts || {},
+    [simulationReplay, simulationReplayIndex],
+  );
+
+  useEffect(() => {
+    setSimulationReplayIndex(0);
+  }, [simulationResult]);
 
   const reliabilityReadiness = useMemo(
     () => validateReliabilityReadiness(spec, reliability, project),
@@ -648,6 +664,7 @@ export default function App() {
             onEditParameters: openNodeParameters,
             reliabilityByNode,
             unit: project.simulation_unit || "day",
+            replayCounts,
           },
         ),
       );
@@ -660,6 +677,7 @@ export default function App() {
     openNodeParameters,
     reliabilityByNode,
     project.simulation_unit,
+    replayCounts,
     setRfNodes,
   ]);
 
@@ -1649,11 +1667,11 @@ export default function App() {
 
     const reliabilityTarget = parseOptionalTarget(
       project.reliability_target,
-      "装备使用可靠度目标",
+      "使用可用度目标",
     );
     const readinessTarget = parseOptionalTarget(
       project.readiness_target,
-      "装备完好率目标",
+      "战备完好率目标",
     );
     if (reliabilityTarget.error) {
       fail(reliabilityTarget.error);
@@ -1710,7 +1728,7 @@ export default function App() {
         simulationForm.reliability_step_unit ||
         DEFAULT_RELIABILITY_STEP_UNIT,
       targets: {
-        overall_reliability_min: reliabilityTarget.value,
+        readiness_min: reliabilityTarget.value,
         end_availability_min: readinessTarget.value,
       },
       parameters: selectedCatalog.map((parameter) => ({
@@ -2987,6 +3005,11 @@ export default function App() {
             <div className="canvas-lock-tip">
               画布已固定 · 滚轮上下浏览 · 点击模块编辑
             </div>
+            <SimulationReplay
+              replay={simulationReplay}
+              index={simulationReplayIndex}
+              onIndexChange={setSimulationReplayIndex}
+            />
             <div
               className="canvas-scroll"
               ref={canvasScrollRef}

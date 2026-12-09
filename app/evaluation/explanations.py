@@ -54,13 +54,13 @@ def explain_overall(result: EvaluationResult) -> str:
     overall = result.overall
     lines = [
         (
-            f"整体可靠性 R_e = {_percent(overall.overall_reliability)}，"
+        f"未失效可靠度 R_e = {_percent(overall.overall_reliability)}，"
             f"表示整个仿真期间从未发生故障的初始设备比例；"
             f"共 {overall.ever_failed_entity_count}/{overall.entity_count} 台设备曾经故障。"
         ),
     ]
     if overall.end_availability is None:
-        lines.append("装备完好率 A_e = N/A：指定的完好率统计时刻不可评价。")
+        lines.append("战备完好率 A_e = N/A：指定的完好率统计时刻不可评价。")
     else:
         available = (
             overall.end_available_count
@@ -83,7 +83,7 @@ def explain_overall(result: EvaluationResult) -> str:
             else "N/A"
         )
         lines.append(
-            f"装备完好率 A_e = {_percent(overall.end_availability)}，"
+            f"战备完好率 A_e = {_percent(overall.end_availability)}，"
             f"按时刻 {overall.end_availability_time} 的状态快照计算：已检测确认故障或维修中设备不可用，"
             "未检测确认的实际故障不据此计为不可用；不要求设备到达流程 end。"
         )
@@ -109,11 +109,12 @@ def explain_overall(result: EvaluationResult) -> str:
     )
     lines.append(
         "partial 阶段故障的 failure_time 是故障发生时间，事件记录时间可能晚于"
-        " failure_time；装备完好率按指定统计时刻快照判断。"
+        " failure_time；战备完好率按指定统计时刻快照判断。"
     )
     if overall.readiness is not None:
         lines.append(
-            f"时间可用度（辅助指标）Rdy = {_percent(overall.readiness)}；"
+            f"使用可用度 U_a = {_percent(overall.readiness)}，按每台设备的可用时间"
+            "除以仿真总时间后取算术平均；"
             f"累计可用时间 {overall.total_available_time}，"
             f"累计不可用时间 {overall.total_unavailable_time}。"
         )

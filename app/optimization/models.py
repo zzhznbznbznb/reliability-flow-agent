@@ -21,7 +21,7 @@ from app.simulation.config import (
 from app.simulation.models import SimulationResult
 
 OPTIMIZATION_SCHEMA_VERSION = "optimization/1.0"
-METRIC_SEMANTICS_VERSION = "detection-confirmed/1.0"
+METRIC_SEMANTICS_VERSION = "usage-availability-readiness/1.0"
 
 OptimizationStatus = Literal[
     "pending",
@@ -80,8 +80,6 @@ class OptimizationTargets(StrictModel):
             and self.end_availability_min is None
         ):
             raise ValueError("至少需要设置一个优化目标")
-        if self.readiness_min is not None and self.end_availability_min is not None:
-            raise ValueError("时间完好度目标与截止完好率目标不能同时设置")
         return self
 
     @property

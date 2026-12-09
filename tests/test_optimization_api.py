@@ -119,7 +119,7 @@ def test_optimization_runs_one_simulation_per_iteration_and_saves_full_records(
         assert manifest["time_plan"]["base_duration"] > 60
         assert manifest["time_plan"]["safety_factor"] == 1.2
         assert manifest["time_plan"]["unit"] == "day"
-        assert manifest["metric_semantics_version"] == "storage-duty-availability/3.0"
+        assert manifest["metric_semantics_version"] == "usage-availability-readiness/1.0"
         iteration_files = sorted((job_dir / "iterations").glob("*.json"))
         assert len(iteration_files) == 2
         first = json.loads(iteration_files[0].read_text(encoding="utf-8"))

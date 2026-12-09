@@ -143,6 +143,7 @@ def score_metrics(
     *,
     overall_reliability: float,
     readiness: float | None,
+    end_availability: float | None = None,
     targets: OptimizationTargets,
 ) -> TargetScore:
     current = {
@@ -159,17 +160,27 @@ def score_metrics(
                 float(actual),
             )
         )
-    if targets.availability_target is not None:
+    if targets.readiness_min is not None:
         actual = current["readiness"]
         if actual is None:
             # An unavailable metric cannot silently satisfy a configured
             # target.  It is treated as the largest possible gap.
             configured.append(
-                ("readiness", float(targets.availability_target), float("-inf"))
+                ("readiness", float(targets.readiness_min), float("-inf"))
             )
         else:
             configured.append(
-                ("readiness", float(targets.availability_target), float(actual))
+                ("readiness", float(targets.readiness_min), float(actual))
+            )
+    if targets.end_availability_min is not None:
+        actual = end_availability if end_availability is not None else readiness
+        if actual is None:
+            configured.append(
+                ("end_availability", float(targets.end_availability_min), float("-inf"))
+            )
+        else:
+            configured.append(
+                ("end_availability", float(targets.end_availability_min), float(actual))
             )
     if not configured:
         raise ValueError("no configured optimization targets")
@@ -190,6 +201,7 @@ def targets_met(
     *,
     overall_reliability: float,
     readiness: float | None,
+    end_availability: float | None = None,
     targets: OptimizationTargets,
 ) -> bool:
     if (
@@ -197,10 +209,16 @@ def targets_met(
         and overall_reliability < targets.overall_reliability_min - 1e-12
     ):
         return False
-    if targets.availability_target is not None:
+    if targets.readiness_min is not None:
         if readiness is None:
             return False
-        if readiness < targets.availability_target - 1e-12:
+        if readiness < targets.readiness_min - 1e-12:
+            return False
+    if targets.end_availability_min is not None:
+        actual = end_availability if end_availability is not None else readiness
+        if actual is None:
+            return False
+        if actual < targets.end_availability_min - 1e-12:
             return False
     return True
 
@@ -366,19 +384,23 @@ class AdaptiveNeighborhoodSearch:
         values: dict[str, float],
         overall_reliability: float,
         readiness: float | None,
+        end_availability: float | None = None,
     ) -> tuple[bool, TargetScore, bool]:
         score = score_metrics(
             overall_reliability=overall_reliability,
             readiness=readiness,
+            end_availability=end_availability,
             targets=self.targets,
         )
         metrics = {
             "overall_reliability": overall_reliability,
             "readiness": readiness,
+            "end_availability": end_availability,
         }
         met = targets_met(
             overall_reliability=overall_reliability,
             readiness=readiness,
+            end_availability=end_availability,
             targets=self.targets,
         )
         self.last_met = met
@@ -441,12 +463,14 @@ class AdaptiveNeighborhoodSearch:
             candidate_margin = self._risk_margin(
                 overall_reliability=overall_reliability,
                 readiness=readiness,
+                end_availability=end_availability,
             )
             incumbent_margin = self._risk_margin(
                 overall_reliability=float(
                     (self.best_metrics or {}).get("overall_reliability", 0.0)
                 ),
                 readiness=(self.best_metrics or {}).get("readiness"),
+                end_availability=(self.best_metrics or {}).get("end_availability"),
             )
             if (
                 candidate_margin is not None
@@ -531,6 +555,7 @@ class AdaptiveNeighborhoodSearch:
         *,
         overall_reliability: float,
         readiness: float | None,
+        end_availability: float | None = None,
     ) -> tuple[float, ...] | None:
         """Return the feasible-side safety margins for configured targets.
 
@@ -546,10 +571,15 @@ class AdaptiveNeighborhoodSearch:
             margins.append(
                 overall_reliability - self.targets.overall_reliability_min
             )
-        if self.targets.availability_target is not None:
+        if self.targets.readiness_min is not None:
             if readiness is None:
                 return None
-            margins.append(readiness - self.targets.availability_target)
+            margins.append(readiness - self.targets.readiness_min)
+        if self.targets.end_availability_min is not None:
+            actual = end_availability if end_availability is not None else readiness
+            if actual is None:
+                return None
+            margins.append(actual - self.targets.end_availability_min)
         if not margins:
             return None
         if any(margin < -PARAMETER_TOLERANCE for margin in margins):

@@ -13,7 +13,7 @@ from pydantic import ConfigDict, Field
 from app.domain.process_ir import StrictModel
 
 EVALUATION_SCHEMA_VERSION = "evaluation/1.0"
-METRIC_SEMANTICS_VERSION = "storage-duty-availability/3.0"
+METRIC_SEMANTICS_VERSION = "usage-availability-readiness/1.0"
 DEFAULT_SMALL_SAMPLE_THRESHOLD = 30
 
 TargetStatus = Literal[

@@ -372,12 +372,12 @@ function OptimizationSummary({ job, iterations = [] }) {
       : job.iteration_summaries || [];
   const completedCount =
     iterationRows.length || job.completed_iterations || 0;
-  const averageReliability = averageMetric(
+  const legacyMetric = !["usage-availability-readiness/1.0", "end-availability-confirmed/2.0", "storage-duty-availability/3.0"].includes(job.metric_semantics_version);
+  const averageUsageAvailability = averageMetric(
     iterationRows,
-    "overall_reliability",
+    legacyMetric ? "overall_reliability" : "readiness",
   );
-  const legacyMetric = !["end-availability-confirmed/2.0", "storage-duty-availability/3.0"].includes(job.metric_semantics_version);
-  const averageReadiness = averageMetric(iterationRows, legacyMetric ? "readiness" : "end_availability");
+  const averageBattleReadiness = averageMetric(iterationRows, "end_availability");
   const initialById = new Map(
     (job.initial_parameters || []).map((item) => [item.parameter_id, item]),
   );
@@ -414,31 +414,31 @@ function OptimizationSummary({ job, iterations = [] }) {
       </div>
       <div className="metric-grid">
         <div className="metric-card">
-          <span className="metric-label">装备使用可靠度</span>
+          <span className="metric-label">{legacyMetric ? "装备使用可靠度" : "使用可用度"}</span>
           <strong className="metric-value">
-            最优值 {formatPercent(job.best_overall_reliability, 4)}
+            最优值 {formatPercent(legacyMetric ? job.best_overall_reliability : job.best_readiness, 4)}
           </strong>
           <span className="metric-note">
             {completedCount > 0
               ? `${completedCount} 轮平均值：${formatPercent(
-                  averageReliability,
+                  averageUsageAvailability,
                   4,
                 )}`
               : "暂无已完成轮次平均值"}
           </span>
           <span className="metric-note">
-            目标值：{targetText(targets.overall_reliability_min)}
+            目标值：{targetText(legacyMetric ? targets.overall_reliability_min : targets.readiness_min)}
           </span>
         </div>
         <div className="metric-card">
-          <span className="metric-label">{legacyMetric ? "历史完好度（时间口径）" : "装备完好率（截止时）"}</span>
+          <span className="metric-label">{legacyMetric ? "历史完好度（时间口径）" : "战备完好率（仿真结束时）"}</span>
           <strong className="metric-value">
             最优值 {formatPercent(legacyMetric ? job.best_readiness : job.best_end_availability, 4)}
           </strong>
           <span className="metric-note">
             {completedCount > 0
               ? `${completedCount} 轮平均值：${formatPercent(
-                  averageReadiness,
+                  legacyMetric ? averageMetric(iterationRows, "readiness") : averageBattleReadiness,
                   4,
                 )}`
               : "暂无已完成轮次平均值"}
@@ -448,7 +448,7 @@ function OptimizationSummary({ job, iterations = [] }) {
           </span>
         </div>
       </div>
-      {!legacyMetric && <p className="help">{job.metric_semantics_version === "storage-duty-availability/3.0" ? `装备完好率统计时刻：${iterationRows.find((row) => row.end_availability_time != null)?.end_availability_time ?? "不可确定"} ${unitLabel(job.simulation_unit)}（${iterationRows[0]?.end_availability_basis === "simulation_end_snapshot" ? "仿真截止" : "贮存期＋值班期"}）；` : "装备完好率按仿真截止时统计；"}尚未检出的实际故障暂按完好计。</p>}
+      {!legacyMetric && <p className="help">{`战备完好率统计时刻：${iterationRows.find((row) => row.end_availability_time != null)?.end_availability_time ?? "不可确定"} ${unitLabel(job.simulation_unit)}（${iterationRows[0]?.end_availability_basis === "simulation_end_snapshot" ? "仿真截止" : "贮存期＋值班期"}）；`}尚未检出的实际故障暂按完好计。</p>}
       <p className="agent-proposal-meta">
         实际仿真 {job.completed_iterations || 0} 轮
         {job.best_iteration ? ` · 最佳轮次第 ${job.best_iteration} 轮` : ""}
@@ -508,11 +508,11 @@ function OptimizationSummary({ job, iterations = [] }) {
 
 function OptimizationIterationTable({ iterations, job, unit }) {
   const rows = iterations || [];
-  const legacyMetric = !["end-availability-confirmed/2.0", "storage-duty-availability/3.0"].includes(job?.metric_semantics_version);
+  const legacyMetric = !["usage-availability-readiness/1.0", "end-availability-confirmed/2.0", "storage-duty-availability/3.0"].includes(job?.metric_semantics_version);
   const targets = job?.targets || {};
-  const hasReliabilityTarget = targets.overall_reliability_min != null;
-  const hasAvailabilityTarget = (legacyMetric ? targets.readiness_min : targets.end_availability_min) != null;
-  const showBoth = !hasReliabilityTarget && !hasAvailabilityTarget;
+  const hasUsageTarget = (legacyMetric ? targets.overall_reliability_min : targets.readiness_min) != null;
+  const hasBattleTarget = (legacyMetric ? targets.readiness_min : targets.end_availability_min) != null;
+  const showBoth = !hasUsageTarget && !hasBattleTarget;
   const definitionSource =
     job?.selected_parameters?.length > 0
       ? job.selected_parameters
@@ -542,8 +542,8 @@ function OptimizationIterationTable({ iterations, job, unit }) {
             <thead>
               <tr>
                 <th>迭代轮次</th>
-                {(hasReliabilityTarget || showBoth) && <th>装备使用可靠度</th>}
-                {(hasAvailabilityTarget || showBoth) && <th>{legacyMetric ? "历史完好度（时间口径）" : "装备完好率（截止时）"}</th>}
+                {(hasUsageTarget || showBoth) && <th>{legacyMetric ? "装备使用可靠度" : "使用可用度"}</th>}
+                {(hasBattleTarget || showBoth) && <th>{legacyMetric ? "历史完好度（时间口径）" : "战备完好率（仿真结束时）"}</th>}
                 {columns.map((column) => (
                   <th key={column.id}>{column.label}</th>
                 ))}
@@ -553,8 +553,8 @@ function OptimizationIterationTable({ iterations, job, unit }) {
               {rows.map((row) => (
                 <tr key={row.iteration_index}>
                   <td>第 {row.iteration_index} 轮</td>
-                  {(hasReliabilityTarget || showBoth) && <td>{formatPercent(row.overall_reliability, 4)}</td>}
-                  {(hasAvailabilityTarget || showBoth) && <td>{formatPercent(legacyMetric ? row.readiness : row.end_availability, 4)}</td>}
+                  {(hasUsageTarget || showBoth) && <td>{formatPercent(legacyMetric ? row.overall_reliability : row.readiness, 4)}</td>}
+                  {(hasBattleTarget || showBoth) && <td>{formatPercent(legacyMetric ? row.readiness : row.end_availability, 4)}</td>}
                   {columns.map((column) => (
                     <td key={`${row.iteration_index}-${column.id}`}>
                       {formatParameter(rowParameter(row, column.id)?.value, rowParameter(row, column.id)?.parameter_type)}
@@ -632,15 +632,12 @@ function ResultView({
     runtimeVersion !== CURRENT_RUNTIME_SEMANTIC_VERSION;
   const manualOverall = result?.evaluation?.overall || null;
   const manualUnit = result?.simulation?.simulation_unit || unit;
-  const averageReliability = averageMetric(
+  const legacyOptimizationMetric = !["usage-availability-readiness/1.0", "end-availability-confirmed/2.0", "storage-duty-availability/3.0"].includes(optimizationJob?.metric_semantics_version);
+  const averageUsageAvailability = averageMetric(
     optimizationIterations,
-    "overall_reliability",
+    legacyOptimizationMetric ? "overall_reliability" : "readiness",
   );
-  const legacyOptimizationMetric = !["end-availability-confirmed/2.0", "storage-duty-availability/3.0"].includes(optimizationJob?.metric_semantics_version);
-  const averageReadiness = averageMetric(
-    optimizationIterations,
-    legacyOptimizationMetric ? "readiness" : "end_availability",
-  );
+  const averageBattleReadiness = averageMetric(optimizationIterations, "end_availability");
   const hasOptimization = (optimizationIterations || []).length > 0;
   // Optimization rows represent the active automatic result mode. Manual
   // result state is never overwritten; it is simply not used for the cards
@@ -659,12 +656,12 @@ function ResultView({
       {showManualCards && (
         <div className="metric-grid">
           <MetricCard
-            label="装备使用可靠度（实际）"
-            value={formatPercent(manualOverall.overall_reliability, 4)}
-            note={`${manualOverall.ever_failed_entity_count}/${manualOverall.entity_count} 台设备曾经故障`}
+            label="使用可用度（实际）"
+            value={formatPercent(manualOverall.mean_entity_availability ?? manualOverall.readiness, 4)}
+            note={`每台设备可用时间 / 仿真总时间的平均值；累计可用 ${manualOverall.total_available_time ?? "—"} / 不可用 ${manualOverall.total_unavailable_time ?? "—"}`}
           />
           <MetricCard
-            label="装备完好率（截止时）"
+            label="战备完好率（仿真结束时）"
             value={formatPercent(manualOverall.end_availability, 4)}
             note={`统计时刻 ${manualOverall.end_availability_time ?? "—"} ${unitLabel(manualUnit)}；完好 ${manualOverall.end_available_count ?? "—"} / 总数 ${manualOverall.entity_count}；未检出故障暂按完好`}
             tone={
@@ -679,13 +676,13 @@ function ResultView({
       {showAverageCards && (
         <div className="metric-grid">
           <MetricCard
-            label="平均装备使用可靠度"
-            value={formatPercent(averageReliability, 4)}
+            label="平均使用可用度"
+            value={formatPercent(averageUsageAvailability, 4)}
             note={`基于已完成 ${optimizationIterations.length} 轮优化结果的平均值`}
           />
           <MetricCard
-            label={legacyOptimizationMetric ? "历史平均完好度（时间口径）" : "平均装备完好率（截止时）"}
-            value={formatPercent(averageReadiness, 4)}
+            label={legacyOptimizationMetric ? "历史平均完好度（时间口径）" : "平均战备完好率（仿真结束时）"}
+            value={formatPercent(legacyOptimizationMetric ? averageMetric(optimizationIterations, "readiness") : averageBattleReadiness, 4)}
             note={`基于已完成 ${optimizationIterations.length} 轮优化结果的平均值`}
           />
         </div>

@@ -263,7 +263,7 @@ class OptimizationJobManager:
             simulation_total_time=time_plan.total_duration,
             time_plan=time_plan.as_dict(),
             targets=request.targets,
-            metric_semantics_version="storage-duty-availability/3.0" if request.targets.readiness_min is None else METRIC_SEMANTICS_VERSION,
+            metric_semantics_version=METRIC_SEMANTICS_VERSION,
             selected_parameters=selected_definitions,
             initial_parameters=initial_snapshots,
             max_iterations=request.max_iterations,
@@ -431,7 +431,8 @@ class OptimizationJobManager:
                 improved, score, met = search.observe(
                     values=current_values,
                     overall_reliability=overall_reliability,
-                    readiness=(end_availability if request.targets.end_availability_min is not None else readiness),
+                    readiness=readiness,
+                    end_availability=end_availability,
                 )
                 best = bool(search.last_was_best)
                 record = OptimizationIterationRecord(

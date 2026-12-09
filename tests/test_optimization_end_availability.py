@@ -27,6 +27,7 @@ def test_legacy_target_keeps_time_average_semantics():
     assert targets.to_evaluation_targets().readiness_min == 0.9
 
 
-def test_cutoff_and_legacy_targets_cannot_be_mixed():
-    with pytest.raises(ValueError):
-        OptimizationTargets(readiness_min=0.9, end_availability_min=0.8)
+def test_usage_and_battle_targets_can_be_combined():
+    targets = OptimizationTargets(readiness_min=0.9, end_availability_min=0.8)
+    assert targets.readiness_min == 0.9
+    assert targets.end_availability_min == 0.8

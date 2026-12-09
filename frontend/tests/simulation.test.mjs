@@ -2,6 +2,27 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { optimizationStageParameters } from "../src/simulation.js";
 import { configuredProcessDuration } from "../src/timeSemantics.js";
+import { buildSimulationReplay } from "../src/simulationReplay.js";
+
+test("simulation replay aggregates node in and out counts by event time", () => {
+  const replay = buildSimulationReplay({
+    random_seed: 7,
+    simulation_start: 0,
+    simulation_end: 4,
+    events: [
+      { seq: 0, time: 0, event_type: "node_entered", node_id: "block" },
+      { seq: 1, time: 2, event_type: "node_completed", node_id: "block" },
+      { seq: 2, time: 2, event_type: "node_entered", node_id: "next" },
+      { seq: 3, time: 2, event_type: "subprocess_entered", node_id: "stage" },
+      { seq: 4, time: 3, event_type: "node_completed", node_id: "stage" },
+    ],
+  });
+  assert.equal(replay.randomSeed, 7);
+  assert.deepEqual(replay.frames.at(-1).counts.block, { in: 1, out: 1 });
+  assert.deepEqual(replay.frames.at(-1).counts.next, { in: 1, out: 0 });
+  assert.deepEqual(replay.frames.find((frame) => frame.time === 2).counts.block, { in: 1, out: 1 });
+  assert.deepEqual(replay.frames.at(-1).counts.stage, { in: 1, out: 1 });
+});
 
 test("simulation duration follows configured process block totals", () => {
   const spec = {
@@ -102,9 +123,9 @@ test("target status labels and tones are stable", () => {
   assert.equal(targetStatusTone("achieved"), "good");
   assert.equal(targetStatusTone("not_achieved"), "bad");
   assert.equal(targetStatusTone("unevaluable"), "warn");
-  assert.equal(targetMetricLabel("overall_reliability"), "装备使用可靠度");
-  assert.equal(targetMetricLabel("readiness"), "历史时间完好度");
-  assert.equal(targetMetricLabel("end_availability"), "装备完好率");
+  assert.equal(targetMetricLabel("overall_reliability"), "未失效可靠度");
+  assert.equal(targetMetricLabel("readiness"), "使用可用度");
+  assert.equal(targetMetricLabel("end_availability"), "战备完好率");
 });
 
 test("time-plan diagnostics include the involved node", () => {
@@ -151,7 +172,7 @@ test("buildEvaluationTargets omits targets when both are blank", () => {
 test("buildEvaluationTargets builds the supported target payload", () => {
   assert.deepEqual(buildEvaluationTargets("0.9", "0.95"), {
     targets: {
-      overall_reliability_min: 0.9,
+      readiness_min: 0.9,
       end_availability_min: 0.95,
     },
     error: "",

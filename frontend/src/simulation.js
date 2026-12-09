@@ -27,9 +27,9 @@ export const TARGET_STATUS_LABELS = {
 };
 
 export const TARGET_METRIC_LABELS = {
-  overall_reliability: "装备使用可靠度",
-  end_availability: "装备完好率",
-  readiness: "历史时间完好度",
+  overall_reliability: "未失效可靠度",
+  end_availability: "战备完好率",
+  readiness: "使用可用度",
 };
 
 export function formatPercent(value, digits = 4) {
@@ -151,21 +151,21 @@ export function buildTargetsFromProject(project) {
   if (!project) return null;
   const reliability = parseOptionalTarget(
     project.reliability_target,
-    "装备使用可靠度目标",
+    "使用可用度目标",
   );
   const readiness = parseOptionalTarget(
     project.readiness_target,
-    "装备完好率目标",
+    "战备完好率目标",
   );
   if (reliability.error || readiness.error) return null;
   return {
-    overall_reliability_min: reliability.value,
+    readiness_min: reliability.value,
     end_availability_min: readiness.value,
   };
 }
 
 export function buildEvaluationTargets(overallRaw, endRaw) {
-  const overall = parseOptionalTarget(overallRaw, "整体可靠性目标");
+  const overall = parseOptionalTarget(overallRaw, "使用可用度目标");
   if (overall.error) return { targets: null, error: overall.error };
   const end = parseOptionalTarget(endRaw, "仿真结束可用性目标");
   if (end.error) return { targets: null, error: end.error };
@@ -174,7 +174,7 @@ export function buildEvaluationTargets(overallRaw, endRaw) {
   }
   return {
     targets: {
-      overall_reliability_min: overall.value,
+      readiness_min: overall.value,
       end_availability_min: end.value,
     },
     error: "",

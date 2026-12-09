@@ -158,6 +158,7 @@ def _simulation_event_summary(record) -> dict[str, Any]:
         "evaluation": {
             "target_status": evaluation.target_status,
             "overall_reliability": overall.overall_reliability,
+            "usage_availability": overall.mean_entity_availability,
             "end_availability": overall.end_availability,
             "total_failure_count": overall.total_failure_count,
             "total_repair_count": overall.total_repair_count,

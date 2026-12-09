@@ -87,7 +87,7 @@ def test_simulation_evaluation_runs_real_runtime_and_returns_both_results(
     )
     assert body["evaluation"]["target_status"] == "not_achieved"
     assert isinstance(body["explanation"], str)
-    assert "整体可靠性" in body["explanation"]
+    assert "未失效可靠度" in body["explanation"]
 
 
 def test_simulation_evaluation_targets_can_be_achieved(client: TestClient) -> None:
