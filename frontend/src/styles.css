@@ -1079,6 +1079,8 @@ code {
 
 .react-flow__edge-path {
   transition: stroke-width 120ms ease;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .edge-label {

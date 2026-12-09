@@ -396,7 +396,7 @@ export default function App() {
     [simulationResult],
   );
   const replayCounts = useMemo(
-    () => simulationReplay?.frames?.[simulationReplayIndex]?.counts || {},
+    () => simulationReplay?.frames?.[simulationReplayIndex]?.counts || null,
     [simulationReplay, simulationReplayIndex],
   );
 

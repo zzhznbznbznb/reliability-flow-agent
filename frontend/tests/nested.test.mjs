@@ -218,6 +218,18 @@ test("parent-repair flow renders two expandable subprocesses with real children"
     assert.equal(byId.get(childId).data.inner, true);
   }
 
+  const replayNodes = toFlowNodes(
+    laidOut,
+    null,
+    { n_storage_phase: true, n_duty_phase: true },
+    null,
+    { replayCounts: { n_duty_phase: { in: 1, out: 1 } } },
+  );
+  assert.deepEqual(
+    replayNodes.find((node) => node.id === "du_fault_end").data.replayCount,
+    { in: 0, out: 0 },
+  );
+
   const edgeIds = toFlowEdges(
     laidOut,
     null,
