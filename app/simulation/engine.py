@@ -430,6 +430,22 @@ class SimulationRuntime:
             )
         return False
 
+    def _is_cutoff_stage_exit_event(
+        self,
+        entity: _EntityRuntime,
+        kind: str,
+        node_id: str,
+        time: float,
+    ) -> bool:
+        if kind != "complete_node" or time - self.simulation_end > 1e-9:
+            return False
+        for lifecycle in self.stage_lifecycles:
+            if node_id not in {lifecycle.stage_task_id, lifecycle.test_node_id}:
+                continue
+            if self._stage_total_reached(entity, lifecycle, time):
+                return True
+        return False
+
     def _stage_exit_target(self, lifecycle: _StageLifecycle) -> str | None:
         return lifecycle.end_node_ids[0] if lifecycle.end_node_ids else None
 
@@ -496,17 +512,20 @@ class SimulationRuntime:
             time, _order, kind, entity_id, node_id, token = heapq.heappop(
                 self._queue
             )
-            # The simulation window is half-open: [start, end). Events
-            # exactly at the end are not processed, so no task can start at
-            # the cutoff and no post-cutoff completion can leak in.
-            if time >= self.simulation_end:
+            entity = self._entity(entity_id)
+            # Keep the simulation window half-open, except for a stage task or
+            # its test completing at the stage deadline. Processing that
+            # lifecycle tail records the declared stage exit at the cutoff
+            # without admitting ordinary post-cutoff work.
+            if time >= self.simulation_end and not self._is_cutoff_stage_exit_event(
+                entity, kind, node_id, time
+            ):
                 heapq.heappush(
                     self._queue,
                     (time, _order, kind, entity_id, node_id, token),
                 )
                 break
             self._processed_events += 1
-            entity = self._entity(entity_id)
             if entity.completed or entity.stopped:
                 continue
             if kind == "start":
