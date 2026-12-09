@@ -219,9 +219,20 @@ def test_detection_rate_zero_never_detects() -> None:
             record.had_fault and not record.detected
             for record in entity.test_records
         )
-        # An actual but undetected fault remains in history but contributes no
-        # unavailable time under the confirmed-fault rule.
-        assert entity.unavailable_time == 0
+        # Usage availability counts the actual fault interval even when the
+        # fault was never detected.
+        expected_unavailable = min(
+            result.simulation_end - result.simulation_start,
+            sum(
+                max(
+                    0.0,
+                    result.simulation_end
+                    - max(result.simulation_start, record.failure_time),
+                )
+                for record in entity.failure_records
+            ),
+        )
+        assert entity.unavailable_time == pytest.approx(expected_unavailable)
 
 
 def test_detection_rate_one_detects_and_repairs_every_fault() -> None:
