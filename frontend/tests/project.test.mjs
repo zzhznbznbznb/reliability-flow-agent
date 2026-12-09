@@ -154,6 +154,17 @@ test("project validation action performs a static check before a trial run", () 
   assert.match(appSource, /子流程总时长/);
 });
 
+test("agent and project panels expose accessible collapse controls", () => {
+  const projectPanelSource = readFileSync(
+    new URL("../src/components/ProjectPanel.jsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(agentPanelSource, /折叠 Agent 对话/);
+  assert.match(agentPanelSource, /aria-expanded=\{!collapsed\}/);
+  assert.match(projectPanelSource, /折叠项目基本信息与仿真目标/);
+  assert.match(projectPanelSource, /aria-expanded=\{!collapsed\}/);
+});
+
 test("using the template replaces the input and never sends automatically", () => {
   assert.match(agentPanelSource, /setInput\(FLOW_REQUIREMENT_TEMPLATE\)/);
   assert.doesNotMatch(agentPanelSource, /window\.confirm\(/);

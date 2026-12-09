@@ -167,8 +167,35 @@ code {
 }
 
 .agent-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   padding: 18px 18px 14px;
   border-bottom: 1px solid var(--line);
+}
+
+.agent-header-actions,
+.project-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.agent-toggle,
+.project-toggle {
+  white-space: nowrap;
+}
+
+.agent-panel.is-collapsed {
+  align-self: start;
+  height: auto;
+}
+
+.agent-panel.is-collapsed .agent-header {
+  border-bottom: 0;
 }
 
 .agent-identity {
@@ -2350,6 +2377,10 @@ code {
   background: linear-gradient(180deg, #ffffff, #fbfdff);
   box-shadow: 0 4px 16px rgba(37, 61, 95, 0.05);
   padding: 14px 16px 12px;
+}
+
+.project-panel.is-collapsed {
+  padding-bottom: 10px;
 }
 
 .project-panel-collapsed {

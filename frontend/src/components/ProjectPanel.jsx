@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { PROJECT_FIELDS, SIMULATION_UNITS } from "../project.js";
 
 function shortHash(hash) {
@@ -37,6 +38,7 @@ export default function ProjectPanel({
   dirty = false,
   simulationRunning = false,
 }) {
+  const [collapsed, setCollapsed] = useState(false);
   const historical = Boolean(
     processId && viewingVersion && viewingVersion !== latestVersion,
   );
@@ -90,7 +92,7 @@ export default function ProjectPanel({
   };
 
   return (
-    <section className="project-panel">
+    <section className={`project-panel ${collapsed ? "is-collapsed" : ""}`}>
       <div className="project-head">
         <div className="project-head-title">
           <span className="eyebrow">PROJECT PARAMETERS</span>
@@ -139,9 +141,19 @@ export default function ProjectPanel({
           >
             {simulationOpen ? "仿真面板已打开" : "仿真面板"}
           </button>
+          <button
+            type="button"
+            className="button compact project-toggle"
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? "展开项目基本信息与仿真目标" : "折叠项目基本信息与仿真目标"}
+            onClick={() => setCollapsed((value) => !value)}
+          >
+            {collapsed ? "展开" : "折叠"}
+          </button>
         </div>
       </div>
 
+      {!collapsed && <div className="project-panel-body">
       <div className="project-process-switcher">
         <div className="field">
           <label htmlFor="active-process">当前流程</label>
@@ -170,6 +182,7 @@ export default function ProjectPanel({
       <div className="project-grid project-grid-all">
         {PROJECT_FIELDS.map(renderField)}
       </div>
+      </div>}
     </section>
   );
 }

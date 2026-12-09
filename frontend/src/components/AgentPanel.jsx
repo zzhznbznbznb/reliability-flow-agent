@@ -341,6 +341,7 @@ export default function AgentPanel({
   onSaveReliabilityProposal,
   reliabilityBusy,
 }) {
+  const [collapsed, setCollapsed] = useState(false);
   const [input, setInput] = useState("");
   const [mermaidFile, setMermaidFile] = useState(null);
   const [fileError, setFileError] = useState("");
@@ -395,7 +396,7 @@ export default function AgentPanel({
   const statusText = STATUS_LABELS[agentStatus] || agentStatus || "未连接";
 
   return (
-    <aside className="agent-panel">
+    <aside className={`agent-panel ${collapsed ? "is-collapsed" : ""}`}>
       <div className="agent-header">
         <div className="agent-identity">
           <div className="agent-avatar">AI</div>
@@ -408,13 +409,25 @@ export default function AgentPanel({
             </span>
           </div>
         </div>
-        {busy && onCancel && (
-          <button type="button" className="button compact danger" onClick={onCancel}>
-            取消执行
+        <div className="agent-header-actions">
+          {busy && onCancel && (
+            <button type="button" className="button compact danger" onClick={onCancel}>
+              取消执行
+            </button>
+          )}
+          <button
+            type="button"
+            className="button compact agent-toggle"
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? "展开 Agent 对话" : "折叠 Agent 对话"}
+            onClick={() => setCollapsed((value) => !value)}
+          >
+            {collapsed ? "展开" : "折叠"}
           </button>
-        )}
+        </div>
       </div>
 
+      {!collapsed && <>
       <div className="chat-scroll" ref={scrollRef}>
         {messages.map((message, index) => {
           const key = message.id || `${message.role}-${index}`;
@@ -575,6 +588,7 @@ export default function AgentPanel({
           </div>
         </div>
       </div>
+      </>}
 
     </aside>
   );
