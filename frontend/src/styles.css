@@ -2370,7 +2370,6 @@ code {
   grid-column: span 2;
 }
 
-.project-panel .project-field.project-key-simulation_total_time,
 .project-panel .project-field.project-key-missile_count {
   grid-column: span 3;
 }
@@ -2983,32 +2982,24 @@ body {
   order: 2;
 }
 
-.project-grid-all .project-field.project-key-simulation_total_time {
+.project-grid-all .project-field.project-key-missile_count {
   order: 3;
 }
 
-.project-grid-all .project-field.project-key-missile_count {
+.project-grid-all .project-field.project-key-description {
   order: 4;
 }
 
-.project-grid-all .project-field.project-key-description {
+.project-grid-all .project-field.project-key-reliability_target {
   order: 5;
 }
 
-.project-grid-all .project-field.project-key-reliability_target {
-  order: 6;
-}
-
 .project-grid-all .project-field.project-key-readiness_target {
-  order: 7;
+  order: 6;
 }
 
 .project-grid-all .project-field.project-key-simulation_unit {
   grid-column: span 2;
-}
-
-.project-grid-all .project-field.project-key-simulation_total_time {
-  grid-column: span 3;
 }
 
 .project-grid-all .project-field.project-key-missile_count {
@@ -3568,7 +3559,6 @@ body {
   }
 
   .project-grid-all .project-field.project-key-simulation_unit,
-  .project-grid-all .project-field.project-key-simulation_total_time,
   .project-grid-all .project-field.project-key-missile_count {
     grid-column: span 3;
   }

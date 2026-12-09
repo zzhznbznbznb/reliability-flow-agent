@@ -68,7 +68,6 @@ export function emptyProject() {
     reliability_target: "",
     readiness_target: "",
     simulation_unit: "day",
-    simulation_total_time: "",
     missile_count: "",
   };
 }
@@ -146,15 +145,6 @@ export function validateProject(project) {
     fieldErrors.simulation_unit = "请选择仿真单位（小时/天/月/年）";
     missing.push("仿真单位");
   }
-  const totalText = String(source.simulation_total_time ?? "").trim();
-  const totalTime = totalText ? Number(totalText) : null;
-  if (
-    totalText &&
-    (!Number.isFinite(totalTime) || totalTime <= 0)
-  ) {
-    fieldErrors.simulation_total_time =
-      "手动仿真总时间必须是大于 0 的合法数值";
-  }
   const missileText = String(source.missile_count ?? "").trim();
   const missileCount = Number(missileText);
   if (
@@ -178,7 +168,6 @@ export function validateProject(project) {
           reliability_target: reliability.value,
           readiness_target: readiness.value,
           simulation_unit: unit,
-          simulation_total_time: totalTime,
           missile_count: missileCount,
         }
       : null,

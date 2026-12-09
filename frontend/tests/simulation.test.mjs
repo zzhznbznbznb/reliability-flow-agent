@@ -1,6 +1,40 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { optimizationStageParameters } from "../src/simulation.js";
+import { configuredProcessDuration } from "../src/timeSemantics.js";
+
+test("simulation duration follows configured process block totals", () => {
+  const spec = {
+    start_node_id: "start",
+    end_node_ids: ["end"],
+    nodes: [
+      { id: "start", type: "start", name: "开始" },
+      {
+        id: "storage",
+        type: "subprocess",
+        name: "贮存阶段",
+        subflow: {
+          start_node_id: "s-start",
+          end_node_ids: ["s-end"],
+          total_duration: 30,
+          nodes: [
+            { id: "s-start", type: "start", name: "开始" },
+            { id: "s-end", type: "end", name: "结束" },
+          ],
+          edges: [{ from: "s-start", to: "s-end" }],
+        },
+      },
+      { id: "transport", type: "task", name: "运输", duration: 2 },
+      { id: "end", type: "end", name: "结束" },
+    ],
+    edges: [
+      { from: "start", to: "storage" },
+      { from: "storage", to: "transport" },
+      { from: "transport", to: "end" },
+    ],
+  };
+  assert.equal(configuredProcessDuration(spec), 32);
+});
 
 test("optimization accepts mixed stage distributions only when complete", () => {
   const item = (node_id, node_name, parameter_type) => ({node_id, node_name, parameter_type, current_value: 1, optimizable: true});

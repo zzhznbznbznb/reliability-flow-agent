@@ -168,9 +168,7 @@ export default function ProjectPanel({
       </div>
 
       <div className="project-grid project-grid-all">
-        {PROJECT_FIELDS.filter(
-          (field) => field.key !== "simulation_total_time",
-        ).map(renderField)}
+        {PROJECT_FIELDS.map(renderField)}
       </div>
     </section>
   );

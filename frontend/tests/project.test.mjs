@@ -16,7 +16,6 @@ const validProject = {
   reliability_target: "0.9",
   readiness_target: "0.85",
   simulation_unit: "day",
-  simulation_total_time: "120",
   missile_count: "10",
 };
 
@@ -31,13 +30,9 @@ test("empty project reports every missing field", () => {
   ]);
 });
 
-test("automatic optimization no longer requires a simulation total time", () => {
-  const result = validateProject({
-    ...validProject,
-    simulation_total_time: "",
-  });
+test("project validation does not require a separate simulation total time", () => {
+  const result = validateProject(validProject);
   assert.equal(result.valid, true);
-  assert.equal(result.values.simulation_total_time, null);
 });
 
 test("one evaluation target is sufficient", () => {
@@ -76,7 +71,6 @@ test("complete project converts numeric fields", () => {
     reliability_target: 0.9,
     readiness_target: 0.85,
     simulation_unit: "day",
-    simulation_total_time: 120,
     missile_count: 10,
   });
 });
@@ -100,17 +94,6 @@ test("missile count must be a positive integer", () => {
   }
 });
 
-test("optional manual simulation total time must still be positive when set", () => {
-  for (const value of ["0", "-1", "abc", "Infinity"]) {
-    const result = validateProject({
-      ...validProject,
-      simulation_total_time: value,
-    });
-    assert.equal(result.valid, false);
-    assert.match(result.fieldErrors.simulation_total_time, /大于 0/);
-  }
-});
-
 test("simulation unit must be one of the supported values", () => {
   const result = validateProject({
     ...validProject,
@@ -124,7 +107,6 @@ test("project payload and targets are derived from the same values", () => {
   const payload = buildProjectPayload(validProject);
   assert.equal(payload.missile_count, 10);
   assert.equal(payload.simulation_unit, "day");
-  assert.equal(payload.simulation_total_time, 120);
   assert.deepEqual(buildTargetsFromProject(validProject), {
     overall_reliability_min: 0.9,
     end_availability_min: 0.85,
@@ -168,6 +150,8 @@ test("project validation action performs a static check before a trial run", () 
   assert.match(appSource, /const validateAndRunSimulation = useCallback/);
   assert.match(appSource, /await validateNow\(\)/);
   assert.match(appSource, /await startSimulation\(\{ validation \}\)/);
+  assert.match(appSource, /configuredProcessDuration/);
+  assert.match(appSource, /子流程总时长/);
 });
 
 test("using the template replaces the input and never sends automatically", () => {

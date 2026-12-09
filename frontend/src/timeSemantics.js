@@ -106,3 +106,67 @@ export function buildTimeSemantics(spec, reliability) {
       DURATION_REQUIRED_KINDS.has(kinds.get(nodeId)),
   };
 }
+
+function finiteDuration(value) {
+  const duration = Number(value);
+  return Number.isFinite(duration) && duration > 0 ? duration : 0;
+}
+
+/**
+ * Computes the simulation window from durations configured on the Process IR.
+ * Stage subprocesses use their declared subflow.total_duration; other scopes
+ * follow the longest reachable route and add task/subprocess durations.
+ */
+export function configuredProcessDuration(spec, reliability) {
+  const semantics = buildTimeSemantics(spec, reliability);
+
+  const scopeDuration = (scope) => {
+    const nodes = Array.isArray(scope?.nodes) ? scope.nodes : [];
+    const nodeById = new Map(nodes.map((node) => [node.id, node]));
+    const outgoing = new Map(nodes.map((node) => [node.id, []]));
+    for (const edge of scope?.edges || []) {
+      const from = edge.from ?? edge.source;
+      const to = edge.to ?? edge.target;
+      if (!outgoing.has(from) || !nodeById.has(to)) continue;
+      outgoing.get(from).push(to);
+    }
+
+    const weight = (node) => {
+      if (!node) return 0;
+      if (node.type === "task") {
+        return semantics.isTest(node.id) ? 0 : finiteDuration(node.duration);
+      }
+      if (node.type !== "subprocess") return 0;
+      if (semantics.isStageSubprocess(node.id)) {
+        const declared = finiteDuration(node.subflow?.total_duration);
+        if (declared > 0) return declared;
+      }
+      return scopeDuration(node.subflow);
+    };
+
+    const memo = new Map();
+    const visiting = new Set();
+    const routeDuration = (nodeId) => {
+      if (memo.has(nodeId)) return memo.get(nodeId);
+      if (visiting.has(nodeId)) return 0;
+      const node = nodeById.get(nodeId);
+      if (!node) return 0;
+      visiting.add(nodeId);
+      const next = outgoing.get(nodeId) || [];
+      const continuation = next.length
+        ? Math.max(...next.map(routeDuration))
+        : 0;
+      visiting.delete(nodeId);
+      const total = weight(node) + continuation;
+      memo.set(nodeId, total);
+      return total;
+    };
+
+    const starts = scope?.start_node_id && nodeById.has(scope.start_node_id)
+      ? [scope.start_node_id]
+      : nodes.filter((node) => node.type === "start").map((node) => node.id);
+    return starts.length ? Math.max(...starts.map(routeDuration)) : 0;
+  };
+
+  return scopeDuration(spec);
+}

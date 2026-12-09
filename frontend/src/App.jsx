@@ -39,6 +39,7 @@ import {
   parseOptionalTarget,
   optimizationStageParameters,
 } from "./simulation.js";
+import { configuredProcessDuration } from "./timeSemantics.js";
 
 const EDGE_COLORS = {
   normal: "#64748b",
@@ -403,7 +404,6 @@ export default function App() {
         setProject({
           ...emptyProject(),
           ...parsed,
-          simulation_total_time: parsed.simulation_total_time ?? "",
         });
       } else {
         setProject(emptyProject());
@@ -1440,8 +1440,11 @@ export default function App() {
         fail(projectError.message);
         return;
       }
-      if (!projectPayload.simulation_total_time) {
-        fail("仿真总时间必须大于 0。");
+      const simulationTotalTime = configuredProcessDuration(spec, reliability);
+      if (!Number.isFinite(simulationTotalTime) || simulationTotalTime <= 0) {
+        fail(
+          "流程块未配置有效总时间。请在子流程块的“子流程总时长”或任务节点的“持续时间”中填写大于 0 的值。",
+        );
         return;
       }
       if (!processId) {
@@ -1521,12 +1524,18 @@ export default function App() {
       const hasCompleteProjectTargets =
         projectPayload.reliability_target !== null &&
         projectPayload.readiness_target !== null;
+      const simulationProjectPayload = {
+        ...projectPayload,
+        simulation_total_time: simulationTotalTime,
+      };
       const payload = {
         entity_count: projectPayload.missile_count,
         simulation_unit: projectPayload.simulation_unit,
-        ...(hasCompleteProjectTargets ? { project: projectPayload } : {}),
+        ...(hasCompleteProjectTargets
+          ? { project: simulationProjectPayload }
+          : {}),
         simulation_start: simulationStart,
-        simulation_duration: projectPayload.simulation_total_time,
+        simulation_duration: simulationTotalTime,
         random_seed: randomSeed,
         failure_policy:
           simulationForm.failure_policy || "require_failure_exit",
