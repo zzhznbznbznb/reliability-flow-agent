@@ -55,3 +55,21 @@ test("composer supports a constrained Mermaid text attachment", () => {
     assert.ok(source.includes(phrase), `missing Mermaid attachment behavior: ${phrase}`);
   }
 });
+
+test("Agent messages render sanitized Markdown with Mermaid code blocks", () => {
+  const renderer = readFileSync(
+    new URL("../src/components/AgentMessageContent.jsx", import.meta.url),
+    "utf8",
+  );
+  for (const phrase of [
+    'import DOMPurify from "dompurify"',
+    'import { marked } from "marked"',
+    'import("mermaid")',
+    'class="agent-mermaid"',
+    'securityLevel: "strict"',
+    "Mermaid 渲染失败",
+  ]) {
+    assert.ok(renderer.includes(phrase), `missing renderer behavior: ${phrase}`);
+  }
+  assert.ok(source.includes("<AgentMessageContent"));
+});

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import AgentMessageContent from "./AgentMessageContent";
 
 const QUICK_COMMANDS = [
   "创建一个装备保障流程，包含任务准备、执行任务、任务结束，依次执行。",
@@ -470,7 +471,10 @@ export default function AgentPanel({
                 {message.role === "assistant" ? "Agent" : "你"}
               </div>
               <div className={`chat-bubble ${message.streaming ? "streaming" : ""}`}>
-                {message.text}
+                <AgentMessageContent
+                  text={message.text}
+                  streaming={message.streaming}
+                />
                 {message.streaming && <span className="streaming-cursor" />}
               </div>
             </div>

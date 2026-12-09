@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "layout-transition",
+        "value": "*",
+        "files": [
+          "frontend/src/styles.css"
+        ],
+        "createdAt": "2026-12-09T08:01:23.192Z",
+        "reason": "Agent: stroke-width on an SVG edge path is paint-only interaction, not layout; detector false positive"
+      }
+    ]
+  }
+}

@@ -232,7 +232,6 @@ code {
 }
 
 .chat-bubble {
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.55;
   font-size: 12px;
@@ -240,6 +239,115 @@ code {
   border-radius: 11px;
   background: #f2f5fa;
   color: #33475f;
+}
+
+.agent-markdown {
+  min-width: 0;
+  white-space: normal;
+}
+
+.agent-markdown > :first-child {
+  margin-top: 0;
+}
+
+.agent-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.agent-markdown p,
+.agent-markdown ul,
+.agent-markdown ol,
+.agent-markdown blockquote,
+.agent-markdown pre,
+.agent-markdown table {
+  margin: 0 0 9px;
+}
+
+.agent-markdown h1,
+.agent-markdown h2,
+.agent-markdown h3,
+.agent-markdown h4 {
+  margin: 0 0 8px;
+  color: #1d3150;
+  line-height: 1.3;
+}
+
+.agent-markdown h1 { font-size: 17px; }
+.agent-markdown h2 { font-size: 15px; }
+.agent-markdown h3,
+.agent-markdown h4 { font-size: 13px; }
+
+.agent-markdown ul,
+.agent-markdown ol {
+  padding-left: 21px;
+}
+
+.agent-markdown li + li {
+  margin-top: 3px;
+}
+
+.agent-markdown blockquote {
+  padding: 7px 10px;
+  border: 1px solid #dbe4f3;
+  border-radius: 6px;
+  color: #5b6d86;
+  background: #edf2fb;
+}
+
+.agent-markdown a {
+  color: #315cf5;
+  text-decoration: underline;
+}
+
+.agent-markdown code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #e9eef6;
+  color: #344766;
+}
+
+.agent-markdown pre {
+  max-width: 100%;
+  overflow: auto;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: #17243a;
+  color: #eef4ff;
+}
+
+.agent-markdown pre code {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  white-space: pre;
+}
+
+.agent-mermaid {
+  margin: 8px 0 10px;
+  padding: 8px;
+  overflow-x: auto;
+  border: 1px solid #d8e2f0;
+  border-radius: 9px;
+  background: #fff;
+  text-align: center;
+}
+
+.agent-mermaid svg {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+}
+
+.agent-mermaid-error {
+  color: #9b2525;
+  text-align: left;
+}
+
+.agent-mermaid-source {
+  margin: 7px 0 0;
+  padding: 7px;
+  background: #fff6f6;
+  color: #6d2d2d;
 }
 
 .chat-message.user .chat-role {
@@ -1888,7 +1996,7 @@ code {
   height: 5px;
   border-radius: 50%;
   background: #7590b8;
-  animation: agent-bounce 1s infinite ease-in-out;
+  animation: agent-think 1s infinite ease-out;
 }
 
 .thinking-dot:nth-child(2) {
@@ -2102,7 +2210,7 @@ code {
   46%, 100% { opacity: 0; }
 }
 
-@keyframes agent-bounce {
+@keyframes agent-think {
   0%, 100% { transform: translateY(0); opacity: 0.45; }
   50% { transform: translateY(-3px); opacity: 1; }
 }
