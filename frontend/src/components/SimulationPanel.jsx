@@ -957,7 +957,6 @@ export default function SimulationPanel({
 
         <div className="result-section">
           <div className="section-heading">
-            <h3>自动优化</h3>
             <span className="section-note">
               目标：可靠度 {targetText(project?.reliability_target)} · 完好率{" "}
               {targetText(project?.readiness_target)}
@@ -978,8 +977,8 @@ export default function SimulationPanel({
               {optimizationBusy
                 ? "正在启动…"
                 : optimizationActive
-                  ? "仿真运行中…"
-                  : "运行仿真"}
+                  ? "运作优化中…"
+                  : "运作优化"}
             </button>
             {optimizationActive && (
               <button
