@@ -9,7 +9,7 @@ export default function SimulationReplay({ replay, index, onIndexChange }) {
       <div className="simulation-replay-heading">
         <strong>仿真回放轨迹</strong>
         <span>
-          t={formatNumber(frame.time, 2)} · 事件 {frame.eventCount}/{replay.events.length} · 随机种子 {replay.randomSeed}
+          {frame.finalSnapshot ? `仿真结束 t=${formatNumber(frame.time, 2)}` : `t=${formatNumber(frame.time, 2)} · 事件 ${frame.eventCount}/${replay.events.length}`} · 随机种子 {replay.randomSeed}
         </span>
       </div>
       <input

@@ -19,9 +19,30 @@ test("simulation replay aggregates node in and out counts by event time", () => 
   });
   assert.equal(replay.randomSeed, 7);
   assert.deepEqual(replay.frames.at(-1).counts.block, { in: 1, out: 1 });
-  assert.deepEqual(replay.frames.at(-1).counts.next, { in: 1, out: 0 });
+  assert.deepEqual(replay.frames.find((frame) => frame.time === 2).counts.next, { in: 1, out: 0 });
+  assert.equal(replay.frames.at(-1).finalSnapshot, true);
+  assert.deepEqual(replay.frames.at(-1).counts.next, { in: 1, out: 1 });
   assert.deepEqual(replay.frames.find((frame) => frame.time === 2).counts.block, { in: 1, out: 1 });
   assert.deepEqual(replay.frames.at(-1).counts.stage, { in: 1, out: 1 });
+});
+
+test("simulation replay counts open node visits as exits at the horizon", () => {
+  const replay = buildSimulationReplay({
+    random_seed: 3,
+    simulation_start: 0,
+    simulation_end: 2,
+    events: [
+      { seq: 0, time: 0, event_type: "node_entered", entity_id: "a", node_id: "task" },
+      { seq: 1, time: 0, event_type: "node_entered", entity_id: "b", node_id: "task" },
+      { seq: 2, time: 1, event_type: "node_completed", entity_id: "a", node_id: "task" },
+      { seq: 3, time: 1, event_type: "node_entered", entity_id: "a", node_id: "next" },
+    ],
+  });
+  assert.deepEqual(replay.frames[0].counts, { task: { in: 2, out: 0 } });
+  assert.deepEqual(replay.frames.at(-1).counts, {
+    task: { in: 2, out: 2 },
+    next: { in: 1, out: 1 },
+  });
 });
 
 test("simulation duration follows configured process block totals", () => {
