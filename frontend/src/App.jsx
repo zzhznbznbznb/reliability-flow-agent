@@ -873,7 +873,18 @@ export default function App() {
   }, []);
 
   const validateNow = useCallback(async () => {
-    if (!spec) return null;
+    if (!spec) {
+      const issue = {
+        severity: "error",
+        code: "missing_process",
+        message: "当前没有流程可校验，请先导入或创建流程。",
+      };
+      setIssues([issue]);
+      setValidationState("invalid");
+      setContentHash(null);
+      return { valid: false, issues: [issue], content_hash: null };
+    }
+    setValidationState("checking");
     try {
       const result = await api.validate(spec);
       setIssues(result.issues || []);
@@ -1407,8 +1418,9 @@ export default function App() {
     [agentSessionId, processId, refreshExperiments, viewingVersion],
   );
 
-  const startSimulation = useCallback(async () => {
+  const startSimulation = useCallback(async (options = {}) => {
     if (simulationRunning) return;
+    const prevalidated = options.validation || null;
     setSimulationOpen(true);
     setSimulationError("");
     setSimulationResult(null);
@@ -1448,7 +1460,16 @@ export default function App() {
         fail("可靠性参数草稿尚未保存，请先点击“保存新版本”再继续。");
         return;
       }
-      if (validationState !== "valid") {
+      if (prevalidated && !prevalidated.valid) {
+        const firstIssue = (prevalidated.issues || [])[0];
+        fail(
+          firstIssue
+            ? `流程结构校验未通过：${firstIssue.message}`
+            : "流程结构校验未通过，请先修正校验问题。",
+        );
+        return;
+      }
+      if (!prevalidated && validationState !== "valid") {
         const validation = await validateNow();
         if (!validation || !validation.valid) {
           const firstIssue = (validation?.issues || [])[0];
@@ -1541,6 +1562,33 @@ export default function App() {
     validationState,
     viewingVersion,
   ]);
+
+  const validateAndRunSimulation = useCallback(async () => {
+    if (simulationRunning) return;
+    setSimulationOpen(true);
+    setSimulationError("");
+    setSimulationResult(null);
+    setSimulationPhase("preparing");
+
+    const validation = await validateNow();
+    if (!validation) {
+      setSimulationPhase("error");
+      setSimulationError("流程静态校验请求失败，请查看底部校验问题。");
+      return;
+    }
+    if (!validation.valid) {
+      const firstIssue = (validation.issues || [])[0];
+      setSimulationPhase("error");
+      setSimulationError(
+        firstIssue
+          ? `流程结构校验未通过：${firstIssue.message}`
+          : "流程结构校验未通过，请先修正校验问题。",
+      );
+      return;
+    }
+
+    await startSimulation({ validation });
+  }, [simulationRunning, startSimulation, validateNow]);
 
   const updateSimulationForm = useCallback((key, value) => {
     setSimulationForm((current) => ({ ...current, [key]: value }));
@@ -2919,7 +2967,7 @@ export default function App() {
             simulationOpen={simulationOpen}
             onSave={saveCurrentVersion}
             onRunSimulation={startSimulation}
-            onValidate={validateNow}
+            onValidateAndRun={validateAndRunSimulation}
             validating={validationState === "checking"}
             busy={busy}
             dirty={dirty || reliabilityDraftDirty}

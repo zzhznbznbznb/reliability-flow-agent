@@ -156,6 +156,20 @@ test("agent template fills the structured equipment-support requirement", () => 
   assert.doesNotMatch(agentPanelSource, /请用日常语言描述你希望建立的业务流程/);
 });
 
+test("project validation action performs a static check before a trial run", () => {
+  const projectPanelSource = readFileSync(
+    new URL("../src/components/ProjectPanel.jsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(projectPanelSource, /校验并试运行/);
+  assert.match(projectPanelSource, /onValidateAndRun/);
+  assert.match(projectPanelSource, /先检查流程结构和仿真数据/);
+  assert.match(projectPanelSource, /validating \|\| busy \|\| simulationRunning/);
+  assert.match(appSource, /const validateAndRunSimulation = useCallback/);
+  assert.match(appSource, /await validateNow\(\)/);
+  assert.match(appSource, /await startSimulation\(\{ validation \}\)/);
+});
+
 test("using the template replaces the input and never sends automatically", () => {
   assert.match(agentPanelSource, /setInput\(FLOW_REQUIREMENT_TEMPLATE\)/);
   assert.doesNotMatch(agentPanelSource, /window\.confirm\(/);

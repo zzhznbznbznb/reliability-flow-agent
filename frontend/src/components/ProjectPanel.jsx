@@ -31,7 +31,7 @@ export default function ProjectPanel({
   simulationOpen,
   onSave,
   onRunSimulation,
-  onValidate,
+  onValidateAndRun,
   validating = false,
   busy = false,
   dirty = false,
@@ -108,10 +108,15 @@ export default function ProjectPanel({
           <button
             type="button"
             className="button compact"
-            onClick={onValidate}
-            disabled={validating || busy}
+            onClick={onValidateAndRun}
+            disabled={validating || busy || simulationRunning}
+            title="先检查流程结构和仿真数据；数据完整后执行一次仿真"
           >
-            {validating ? "校验中…" : "校验流程"}
+            {simulationRunning
+              ? "仿真运行中…"
+              : validating
+                ? "校验中…"
+                : "校验并试运行"}
           </button>
           <button
             type="button"
