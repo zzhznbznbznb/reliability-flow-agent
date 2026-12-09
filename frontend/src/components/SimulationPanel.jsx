@@ -8,6 +8,7 @@ import {
   targetMetricLabel,
   targetStatusLabel,
   targetStatusTone,
+  optimizationStageParameters,
 } from "../simulation";
 import { unitLabel } from "../project.js";
 
@@ -847,13 +848,7 @@ export default function SimulationPanel({
     validationState === "valid" &&
     !running;
 
-  const selectedOptimizationParameters = optimizationCatalog.filter(
-    (parameter) =>
-      parameter.parameter_type === "stage_lambda" &&
-      parameter.optimizable &&
-      parameter.current_value !== null &&
-      parameter.current_value !== undefined,
-  );
+  const { ready: optimizationParametersReady } = optimizationStageParameters(optimizationCatalog);
   const samplesPerCandidate = Number(form?.samples_per_candidate);
   const optimizationTargetsFilled =
     String(project?.reliability_target ?? "").trim() !== "" ||
@@ -868,7 +863,7 @@ export default function SimulationPanel({
     reliabilityStatus === "bound" &&
     parametersReady &&
     validationState === "valid" &&
-    selectedOptimizationParameters.length === 2 &&
+    optimizationParametersReady &&
     optimizationTargetsFilled &&
     Number.isInteger(samplesPerCandidate) &&
     samplesPerCandidate >= 1 &&
@@ -987,7 +982,7 @@ export default function SimulationPanel({
             </span>
           </div>
           <p className="help">
-            系统固定优化贮存和值班两个阶段的故障率 λ；检测率、维修时间和其他参数不参与优化。
+            系统优化贮存和值班两个阶段的故障分布参数：指数分布优化 λ，Weibull 分布优化 β 和 η；检测率和维修时间不参与优化。
             贮存和值班子流程总时长固定，目标请在项目参数区设置。
           </p>
           {optimizationError && (
@@ -1045,7 +1040,7 @@ export default function SimulationPanel({
         <p className={`help simulation-hint ${canOptimize ? "" : "warn-text"}`}>
           {canOptimize
             ? "点击“运行仿真”将按候选参数组执行 N 次独立仿真，达到目标均值后自动停止。"
-            : "请配置贮存和值班两个阶段的故障率 λ、设置至少一个目标，并填写有效的每组参数仿真次数 N。"}
+            : "请配置贮存和值班两个阶段的故障分布参数、设置至少一个目标，并填写有效的每组参数仿真次数 N。"}
         </p>
         {!parametersReady && reliabilityReadiness?.issues?.length > 0 && (
           <ul className="readiness-issues">

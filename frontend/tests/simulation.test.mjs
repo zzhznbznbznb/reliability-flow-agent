@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { optimizationStageParameters } from "../src/simulation.js";
+
+test("optimization accepts mixed stage distributions only when complete", () => {
+  const item = (node_id, node_name, parameter_type) => ({node_id, node_name, parameter_type, current_value: 1, optimizable: true});
+  const catalog = [item("storage", "贮存", "stage_lambda"), item("duty", "值班", "stage_weibull_beta"), item("duty", "值班", "stage_weibull_eta")];
+  assert.equal(optimizationStageParameters(catalog).ready, true);
+  assert.equal(optimizationStageParameters(catalog.slice(0, 2)).ready, false);
+});
 
 import {
   DEFAULT_RELIABILITY_STEP,

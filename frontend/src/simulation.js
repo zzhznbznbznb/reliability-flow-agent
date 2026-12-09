@@ -3,6 +3,22 @@ import { unitLabel } from "./project.js";
 export const DEFAULT_RELIABILITY_STEP = "1";
 export const DEFAULT_RELIABILITY_STEP_UNIT = "day";
 
+export function optimizationStageParameters(catalog) {
+  const items = (catalog || []).filter((item) => ["stage_lambda", "stage_weibull_beta", "stage_weibull_eta"].includes(item.parameter_type));
+  const groups = new Map();
+  for (const item of items) {
+    if (!groups.has(item.node_id)) groups.set(item.node_id, []);
+    groups.get(item.node_id).push(item);
+  }
+  const labels = [...groups.values()].map((group) => `${group[0].node_id} ${group[0].node_name}`.toLowerCase());
+  const ready = groups.size === 2 && labels.some((label) => label.includes("storage") || label.includes("贮存")) && labels.some((label) => label.includes("duty") || label.includes("值班")) && [...groups.values()].every((group) => {
+    const types = new Set(group.map((item) => item.parameter_type));
+    const complete = (types.size === 1 && types.has("stage_lambda")) || (types.size === 2 && types.has("stage_weibull_beta") && types.has("stage_weibull_eta"));
+    return complete && group.every((item) => item.optimizable && item.current_value != null && Number(item.current_value) > 0);
+  });
+  return { items, ready };
+}
+
 export const TARGET_STATUS_LABELS = {
   achieved: "已达成",
   not_achieved: "未达成",

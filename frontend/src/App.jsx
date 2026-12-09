@@ -37,6 +37,7 @@ import {
   DEFAULT_RELIABILITY_STEP_UNIT,
   formatSimulationError,
   parseOptionalTarget,
+  optimizationStageParameters,
 } from "./simulation.js";
 
 const EDGE_COLORS = {
@@ -1583,15 +1584,9 @@ export default function App() {
       return;
     }
 
-    const selectedCatalog = optimizationCatalog.filter(
-      (parameter) =>
-        parameter.parameter_type === "stage_lambda" &&
-        parameter.optimizable &&
-        parameter.current_value !== null &&
-        parameter.current_value !== undefined,
-    );
-    if (selectedCatalog.length !== 2) {
-      fail("请先配置贮存和值班两个阶段的故障率 λ。");
+    const { items: selectedCatalog, ready: optimizationParametersReady } = optimizationStageParameters(optimizationCatalog);
+    if (!optimizationParametersReady) {
+      fail("请先配置贮存和值班两个阶段的故障分布参数。");
       return;
     }
 

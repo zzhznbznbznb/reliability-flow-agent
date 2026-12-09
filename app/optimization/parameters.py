@@ -69,10 +69,9 @@ def build_parameter_catalog(
     reliability: ReliabilityDocument,
     simulation_unit: str,
 ) -> list[OptimizationParameterDefinition]:
-    """Return only the fixed storage/duty stage-lambda optimization inputs."""
+    """Return distribution parameters for storage and duty stages only."""
 
     node_map = {node.id: node for node, _ in _iter_nodes(process.nodes)}
-    configs = {config.node_id: config for config in reliability.nodes}
     result: list[OptimizationParameterDefinition] = []
 
     for config in reliability.nodes:
@@ -84,9 +83,20 @@ def build_parameter_catalog(
         if (
             module_type == "stage"
             and node.type == "subprocess"
-            and distribution != "weibull"
             and _is_storage_or_duty_stage(node)
         ):
+            if distribution == "weibull":
+                for suffix, value, unit in (("beta", config.beta, None), ("eta", config.eta, config.eta_unit)):
+                    result.append(OptimizationParameterDefinition(
+                        parameter_id=f"stage_weibull_{suffix}:{node.id}",
+                        parameter_type=f"stage_weibull_{suffix}",
+                        node_id=node.id, node_name=node.name, source="reliability_ir",
+                        current_value=value, unit=unit,
+                        optimizable=value is not None and value > 0,
+                        reason=None if value is not None and value > 0 else f"Weibull {suffix} 必须大于 0",
+                        order_index=len(result),
+                    ))
+                continue
             result.append(
                 OptimizationParameterDefinition(
                     parameter_id=f"stage_lambda:{node.id}",
@@ -168,6 +178,8 @@ def resolve_selected_parameters(
                     "Weibull 尺度参数 η 必须严格大于 0",
                     field=item.parameter_id,
                 )
+            if definition.unit and definition.unit != _lambda_unit_for_unit(simulation_unit):
+                raise OptimizationParameterError("weibull_eta_unit_mismatch", "Weibull η 单位与仿真单位不一致", field=item.parameter_id)
         elif definition.parameter_type == "detection_rate":
             if value < 0 or value > 1:
                 raise OptimizationParameterError(
@@ -199,10 +211,14 @@ def resolve_selected_parameters(
         )
     expected_ids = {item.parameter_id for item in catalog}
     actual_ids = {item.parameter_id for item in result}
-    if len(catalog) != 2 or actual_ids != expected_ids:
+    stage_nodes = {item.node_id for item in catalog}
+    labels = [f"{item.node_id} {item.node_name}".lower() for item in catalog]
+    has_storage = any("storage" in label or "贮存" in label for label in labels)
+    has_duty = any("duty" in label or "值班" in label for label in labels)
+    if len(stage_nodes) != 2 or not has_storage or not has_duty or actual_ids != expected_ids:
         raise OptimizationParameterError(
             "fixed_optimization_parameters_required",
-            "优化仅使用贮存和值班两个阶段的故障率 λ，且两个阶段均须配置。",
+            "优化仅使用贮存和值班两个阶段的分布参数，且两个阶段均须完整配置。",
         )
     return result
 
