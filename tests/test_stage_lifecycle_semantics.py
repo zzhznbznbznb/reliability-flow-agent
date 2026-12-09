@@ -366,23 +366,36 @@ def test_repair_without_explicit_recovery_clears_current_fault_and_returns_to_st
     assert post_repair_tests
 
 
-def test_open_duty_subflow_is_ongoing_not_unknown() -> None:
+def test_simulation_cutoff_exits_open_duty_parent_to_process_end() -> None:
     process, reliability, result = _run_example(
         lambda1=0.0,
         lambda2=0.0,
         ft=1.0,
-        entities=1,
+        entities=5,
         horizon=100,
         seed=3,
     )
-    entity = result.entities[0]
-    assert entity.completed is False
-    assert "n_duty" in entity.scope_path
+    assert result.completed_count == 5
+    assert all(entity.completed for entity in result.entities)
+    for entity in result.entities:
+        assert entity.final_node_id == "n_end"
+        assert "n_duty" not in entity.scope_path
+        parent_exit = next(
+            event for event in entity.history
+            if event.event_type == "edge_taken"
+            and event.node_id == "n_duty"
+            and event.data.get("reason") == "simulation_end_parent_exit"
+        )
+        assert parent_exit.data["target"] == "n_end"
+        assert any(
+            event.event_type == "node_entered" and event.node_id == "n_end"
+            for event in entity.history
+        )
     evaluation = evaluate_simulation(process, reliability, result)
-    assert evaluation.overall.ongoing_end_count == 1
-    assert evaluation.overall.ongoing_end_fraction == 1.0
+    assert evaluation.overall.completed_entity_count == 5
+    assert evaluation.overall.ongoing_end_count == 0
     assert evaluation.overall.unknown_end_count == 0
-    # Open-ended duty has no finite configured duration for the fixed snapshot.
+    # The snapshot remains unevaluable because no finite duty duration is configured.
     assert evaluation.overall.end_available_count is None
     assert evaluation.overall.end_availability is None
     assert any(w.code == "availability_period_missing" for w in evaluation.warnings)

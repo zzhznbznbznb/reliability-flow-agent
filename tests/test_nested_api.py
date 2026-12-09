@@ -143,8 +143,16 @@ def test_nested_process_save_reload_simulate_and_experiment(client: TestClient) 
     simulation_body = simulation.json()
     assert simulation_body["runtime_semantic_version"] == "stepwise-exponential-conditional/3.0"
     entity = simulation_body["entities"][0]
-    assert entity["completed"] is False
-    assert "n_duty" in entity["scope_path"]
+    assert entity["completed"] is True
+    assert entity["final_node_id"] == "n_end"
+    assert "n_duty" not in entity["scope_path"]
+    assert any(
+        event["event_type"] == "edge_taken"
+        and event["node_id"] == "n_duty"
+        and event["data"].get("reason") == "simulation_end_parent_exit"
+        and event["data"].get("target") == "n_end"
+        for event in entity["history"]
+    )
     assert any(
         sample["node_id"] == "n_storage"
         and sample["scope_path"] == ["n_storage"]

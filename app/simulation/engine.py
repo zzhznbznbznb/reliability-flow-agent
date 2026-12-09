@@ -2438,6 +2438,81 @@ class SimulationRuntime:
             if failure:
                 self._handle_failure(entity, node, end, partial=True)
 
+        for entity in self._entities:
+            if entity.completed or entity.stopped:
+                continue
+            self._exit_open_duty_to_parent_end(entity, end)
+
+    def _exit_open_duty_to_parent_end(
+        self, entity: _EntityRuntime, time: float
+    ) -> None:
+        for scope_index in range(len(entity.scope_stack) - 1, -1, -1):
+            frame = entity.scope_stack[scope_index]
+            if not _is_duty_stage(frame.block_node):
+                continue
+            edges = self.outgoing.get(frame.block_node_id, [])
+            edge = next(
+                (
+                    candidate
+                    for candidate in edges
+                    if candidate.target in self.process.end_node_ids
+                    and candidate.subflow_exit in frame.end_node_ids
+                ),
+                None,
+            )
+            if edge is None:
+                continue
+
+            elapsed = max(0.0, time - frame.entry_time)
+            self._apply_effects(
+                entity,
+                frame.block_node.on_complete,
+                time,
+                frame.block_node_id,
+                phase="subflow_on_complete",
+            )
+            self._apply_status(entity, frame.block_node.status_on_complete)
+            self._record(
+                entity,
+                "subprocess_completed",
+                time,
+                frame.block_node_id,
+                {
+                    "block_id": frame.block_node_id,
+                    "exit_node_id": edge.subflow_exit,
+                    "elapsed": elapsed,
+                    "reason": "simulation_end_parent_exit",
+                },
+            )
+            self._record(
+                entity,
+                "node_completed",
+                time,
+                frame.block_node_id,
+                {
+                    "node_type": "subprocess",
+                    "elapsed": elapsed,
+                    "exit_node_id": edge.subflow_exit,
+                    "reason": "simulation_end_parent_exit",
+                },
+            )
+            self._record(
+                entity,
+                "edge_taken",
+                time,
+                frame.block_node_id,
+                {
+                    "edge_id": edge.id,
+                    "edge_kind": edge.kind,
+                    "target": edge.target,
+                    "subflow_exit": edge.subflow_exit,
+                    "reason": "simulation_end_parent_exit",
+                },
+            )
+            del entity.scope_stack[scope_index:]
+            self._enter_node(entity, edge.target, time)
+            return
+
     # ------------------------------------------------------------------ result
     def _finalize_availability(
         self, entity: _EntityRuntime
