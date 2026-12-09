@@ -17,9 +17,8 @@ export function moduleType(config) {
 }
 
 export function isTestNodeName(name) {
-  const text = String(name || "").trim();
-  if (text.includes("场")) return false;
-  return text.includes("检测") || text.endsWith("测试");
+  const text = String(name || "").replace(/[（(][^）)]*[）)]/g, "").trim();
+  return ["测试", "检测", "检验", "检查", "试验", "巡检", "自检", "复检", "点检"].some((term) => text.includes(term));
 }
 
 export function isRepairNode(node) {

@@ -9,6 +9,9 @@ const QUICK_COMMANDS = [
 const PLACEHOLDER =
   "直接用自然语言描述业务需求，例如：装备完成任务后进行检查，如果正常则结束，如果发现故障则进入维修，维修完成后重新执行任务。";
 
+const MERMAID_FILE_TYPES = ".mmd,.mermaid,.txt,text/plain";
+const MAX_MERMAID_BYTES = 128 * 1024;
+
 const FLOW_REQUIREMENT_TEMPLATE = `请根据以下结构化需求建模业务流程。
 
 1. 流程块：
@@ -102,9 +105,6 @@ function ValidationLine({ validation }) {
   return (
     <span className={`agent-validation ${structureValid ? "good" : "bad"}`}>
       {label}
-      {validation.content_hash ? (
-        <code>{String(validation.content_hash).replace(/^sha256:/, "").slice(0, 12)}</code>
-      ) : null}
     </span>
   );
 }
@@ -120,8 +120,7 @@ function RequirementAnalysisMessage({ message }) {
     <div className="agent-analysis">
       <div className="agent-proposal-head">
         <div>
-          <span className="eyebrow">REQUIREMENT ANALYSIS</span>
-          <strong>长文本需求结构化结果</strong>
+          <strong>需求理解</strong>
         </div>
         <span className={`pill ${valid ? "good" : "bad"}`}>
           {valid ? "分析可用于建模" : "分析需修正"}
@@ -133,15 +132,7 @@ function RequirementAnalysisMessage({ message }) {
         {message.ambiguityCount} 项（阻塞 {message.blockingCount} 项）
       </p>
       <ValidationLine validation={message.validation} />
-      {issues.length > 0 && (
-        <ul className="agent-issue-list">
-          {issues.slice(0, 8).map((issue, index) => (
-            <li key={`${issue.code}-${index}`} className={issue.severity}>
-              <code>{issue.code}</code> {issue.message}
-            </li>
-          ))}
-        </ul>
-      )}
+      {issues.length > 0 && <p>部分仿真参数尚未填写，可先查看流程草稿。</p>}
       {ambiguities.length > 0 && (
         <ul className="agent-issue-list">
           {ambiguities.map((item) => (
@@ -149,7 +140,7 @@ function RequirementAnalysisMessage({ message }) {
               key={item.id}
               className={item.blocks_generation ? "error" : "warning"}
             >
-              <code>{item.id}</code> {item.question}
+              {item.question}
             </li>
           ))}
         </ul>
@@ -191,9 +182,6 @@ function ClarificationMessage({ message }) {
 
 function ProcessProposal({ message, onApply }) {
   const spec = message.spec || {};
-  const nodes = Array.isArray(spec.nodes) ? spec.nodes : [];
-  const edges = Array.isArray(spec.edges) ? spec.edges : [];
-  const issues = validationIssues(message.validation);
   const coverage = message.coverage || message.validation?.coverage;
   const structureValid = isStructureValid(message.validation);
   const coverageComplete = isCoverageComplete(
@@ -209,7 +197,7 @@ function ProcessProposal({ message, onApply }) {
     <div className="agent-proposal">
       <div className="agent-proposal-head">
         <div>
-          <span className="eyebrow">PROCESS IR PROPOSAL</span>
+          <span className="eyebrow">流程草稿</span>
           <strong>{spec.name || "未命名流程"}</strong>
         </div>
         <span
@@ -217,29 +205,12 @@ function ProcessProposal({ message, onApply }) {
         >
           {structureValid
             ? coverageComplete
-              ? message.validation?.config_pending
-                ? "结构合法·待配置"
-                : "可应用"
-              : "需求覆盖不完整"
-            : "需修正"}
+              ? "可以应用"
+              : "正在完善"
+            : "暂不能应用"}
         </span>
       </div>
-      <p className="agent-proposal-meta">
-        {nodes.length} 个节点 · {edges.length} 条连接
-        {coverage
-          ? ` · 需求覆盖 ${coverage.covered_step_count}/${coverage.step_count} 步骤、${coverage.covered_branch_count}/${coverage.branch_count} 关系`
-          : ""}
-      </p>
-      <ValidationLine validation={message.validation} />
-      {issues.length > 0 && (
-        <ul className="agent-issue-list">
-          {issues.slice(0, 5).map((issue, index) => (
-            <li key={`${issue.code}-${index}`} className={issue.severity}>
-              <code>{issue.code}</code> {issue.message}
-            </li>
-          ))}
-        </ul>
-      )}
+      {!canApply && !message.applied && <p>流程暂不能应用，请根据助手提示补充必要信息。</p>}
       <div className="agent-proposal-actions">
         <button
           type="button"
@@ -250,7 +221,7 @@ function ProcessProposal({ message, onApply }) {
           {message.applied ? "已应用到画布" : "应用为画布草稿"}
         </button>
         <span className="agent-proposal-hint">
-          应用后自动保存 Process IR；可靠性参数仍需点击“保存新版本”。
+          流程草稿已生成，应用后可在画布中查看和调整。
         </span>
       </div>
     </div>
@@ -370,8 +341,11 @@ export default function AgentPanel({
   reliabilityBusy,
 }) {
   const [input, setInput] = useState("");
+  const [mermaidFile, setMermaidFile] = useState(null);
+  const [fileError, setFileError] = useState("");
   const scrollRef = useRef(null);
   const textareaRef = useRef(null);
+  const fileInputRef = useRef(null);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -381,9 +355,30 @@ export default function AgentPanel({
 
   const submit = () => {
     const text = input.trim();
-    if (!text || busy) return;
+    if ((!text && !mermaidFile) || busy) return;
     setInput("");
-    onSend(text);
+    const attachment = mermaidFile;
+    setMermaidFile(null);
+    setFileError("");
+    onSend({ text, mermaidFile: attachment });
+  };
+
+  const selectMermaidFile = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const name = file.name || "未命名 Mermaid 文件";
+    const allowed = /\.(mmd|mermaid|txt)$/i.test(name) || file.type === "text/plain";
+    if (!allowed) {
+      setFileError("仅支持 Mermaid 纯文本文件：.mmd、.mermaid 或 .txt。");
+      return;
+    }
+    if (file.size > MAX_MERMAID_BYTES) {
+      setFileError(`文件过大：最多 ${(MAX_MERMAID_BYTES / 1024).toLocaleString()} KB。`);
+      return;
+    }
+    setMermaidFile({ name, file });
+    setFileError("");
   };
 
   const insertTemplate = () => {
@@ -438,11 +433,7 @@ export default function AgentPanel({
             );
           }
           if (message.role === "analysis") {
-            return (
-              <div key={key} className="chat-message analysis">
-                <RequirementAnalysisMessage message={message} />
-              </div>
-            );
+            return null;
           }
           if (message.role === "clarification") {
             return (
@@ -526,12 +517,41 @@ export default function AgentPanel({
             }
           }}
         />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={MERMAID_FILE_TYPES}
+          className="visually-hidden"
+          onChange={selectMermaidFile}
+        />
+        {mermaidFile && (
+          <div className="agent-file-chip">
+            <span title={mermaidFile.name}>Mermaid · {mermaidFile.name}</span>
+            <button
+              type="button"
+              onClick={() => setMermaidFile(null)}
+              disabled={busy}
+              aria-label="移除 Mermaid 文件"
+            >
+              ×
+            </button>
+          </div>
+        )}
+        {fileError && <p className="agent-file-error">{fileError}</p>}
         <div className="composer-footer">
           <div className="composer-hints">
             <span>Enter 发送，Shift+Enter 换行</span>
-            <span>模板只会填入输入框，不会自动提交</span>
+            <span>可附加 Mermaid 纯文本（.mmd / .mermaid / .txt）</span>
           </div>
           <div className="composer-actions">
+            <button
+              type="button"
+              className="button compact"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={busy}
+            >
+              附加 Mermaid
+            </button>
             <button
               type="button"
               className="button compact template-trigger"
@@ -544,7 +564,7 @@ export default function AgentPanel({
               type="button"
               className="button primary compact"
               onClick={submit}
-              disabled={busy || !input.trim()}
+              disabled={busy || (!input.trim() && !mermaidFile)}
             >
               发送
             </button>

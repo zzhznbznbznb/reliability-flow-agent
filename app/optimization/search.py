@@ -159,17 +159,17 @@ def score_metrics(
                 float(actual),
             )
         )
-    if targets.readiness_min is not None:
+    if targets.availability_target is not None:
         actual = current["readiness"]
         if actual is None:
             # An unavailable metric cannot silently satisfy a configured
             # target.  It is treated as the largest possible gap.
             configured.append(
-                ("readiness", float(targets.readiness_min), float("-inf"))
+                ("readiness", float(targets.availability_target), float("-inf"))
             )
         else:
             configured.append(
-                ("readiness", float(targets.readiness_min), float(actual))
+                ("readiness", float(targets.availability_target), float(actual))
             )
     if not configured:
         raise ValueError("no configured optimization targets")
@@ -197,10 +197,10 @@ def targets_met(
         and overall_reliability < targets.overall_reliability_min - 1e-12
     ):
         return False
-    if targets.readiness_min is not None:
+    if targets.availability_target is not None:
         if readiness is None:
             return False
-        if readiness < targets.readiness_min - 1e-12:
+        if readiness < targets.availability_target - 1e-12:
             return False
     return True
 
@@ -546,10 +546,10 @@ class AdaptiveNeighborhoodSearch:
             margins.append(
                 overall_reliability - self.targets.overall_reliability_min
             )
-        if self.targets.readiness_min is not None:
+        if self.targets.availability_target is not None:
             if readiness is None:
                 return None
-            margins.append(readiness - self.targets.readiness_min)
+            margins.append(readiness - self.targets.availability_target)
         if not margins:
             return None
         if any(margin < -PARAMETER_TOLERANCE for margin in margins):

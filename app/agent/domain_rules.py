@@ -10,6 +10,7 @@ from typing import Any
 
 from app.agent.requirements import RequirementAnalysis
 from app.domain.process_ir import ProcessNode, ProcessSpec
+from app.domain.time_semantics import is_test_name
 from app.domain.validation import ValidationIssue, ValidationResult, validate_process
 
 EQUIPMENT_TERMS = (
@@ -87,7 +88,7 @@ def _has_repair_task(subflow_nodes: list[ProcessNode]) -> bool:
 def _has_detection_task(subflow_nodes: list[ProcessNode]) -> bool:
     return any(
         node.type == "task"
-        and ("检测" in node.name or "测试" in node.name)
+        and is_test_name(node.name)
         for node in subflow_nodes
     )
 
@@ -226,7 +227,7 @@ def _validate_block_internal(
     detect_ids = _ids_for(
         nodes,
         lambda node: node.type == "task"
-        and ("检测" in node.name or "测试" in node.name),
+        and is_test_name(node.name),
     )
     decision_ids = _ids_for(nodes, lambda node: node.type == "decision")
     repair_ids = _ids_for(
@@ -500,9 +501,7 @@ def validate_equipment_support_domain(
 
     def check_static_fault_placeholders(nodes: list[ProcessNode]) -> None:
         for node in nodes:
-            if node.type == "task" and (
-                "检测" in node.name or "测试" in node.name
-            ):
+            if node.type == "task" and is_test_name(node.name):
                 for effect in [*node.on_enter, *node.on_complete]:
                     if (
                         effect.op == "set_attribute"

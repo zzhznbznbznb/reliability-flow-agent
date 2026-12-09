@@ -141,7 +141,7 @@ def test_nested_process_save_reload_simulate_and_experiment(client: TestClient) 
     )
     assert simulation.status_code == 200, simulation.text
     simulation_body = simulation.json()
-    assert simulation_body["runtime_semantic_version"] == "stepwise-cumulative/2.0"
+    assert simulation_body["runtime_semantic_version"] == "stepwise-exponential-conditional/3.0"
     entity = simulation_body["entities"][0]
     assert entity["completed"] is False
     assert "n_duty" in entity["scope_path"]

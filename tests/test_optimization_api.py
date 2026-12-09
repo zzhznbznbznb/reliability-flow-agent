@@ -160,7 +160,7 @@ def test_optimization_runs_one_simulation_per_iteration_and_saves_full_records(
             "runtime_semantic_version"
         ]
         assert first["simulation"]["runtime_semantic_version"] == (
-            "stepwise-cumulative/2.0"
+            "stepwise-exponential-conditional/3.0"
         )
         stage_samples = [
             sample
@@ -169,7 +169,7 @@ def test_optimization_runs_one_simulation_per_iteration_and_saves_full_records(
         ]
         assert stage_samples
         assert all(
-            sample.get("probability_semantics") == "cumulative_exposure"
+            sample.get("probability_semantics") == "conditional_hazard"
             for sample in stage_samples
         )
         assert first["random_seed"] == 77

@@ -304,6 +304,56 @@ code {
   color: #9aa8b9;
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.agent-file-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid #c8d7ff;
+  border-radius: 7px;
+  background: #f3f7ff;
+  color: #2449b5;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.agent-file-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-file-chip button {
+  flex: 0 0 auto;
+  border: 0;
+  padding: 0 2px;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.agent-file-error {
+  margin: 7px 0 0;
+  color: #b42318;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
 .composer-footer {
   display: flex;
   align-items: center;

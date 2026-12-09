@@ -1,0 +1,37 @@
+flowchart TD
+    %% 根据手绘图还原：贮存、运输、装舰和值班阶段
+    %% 贮存和值班为循环子流程；达到各阶段的既定时长后进入下一阶段。
+
+    subgraph storage[贮存阶段]
+        direction TD
+        S_STORE[贮存] --> S_TEST[测试]
+        S_TEST --> S_FAULT{是否故障？}
+        S_FAULT -- 是 --> S_REPAIR[维修]
+        S_REPAIR --> S_STORE
+        S_FAULT -- 否 --> S_STORE
+    end
+
+    storage --> T_MOVE_START[运输]
+    T_MOVE_START --> T_TEST[测试]
+    T_TEST --> T_FAULT{是否故障？}
+    T_FAULT -- 是 --> T_REPAIR[维修]
+    T_REPAIR --> T_TEST
+    T_FAULT -- 否 --> T_MOVE_FINISH[运输]
+
+    T_MOVE_FINISH --> E_EMBARK[装舰]
+    E_EMBARK --> E_TEST[测试]
+    E_TEST --> E_FAULT{是否故障？}
+    E_FAULT -- 是 --> E_DISEMBARK[下舰]
+    E_DISEMBARK --> E_REPAIR[维修]
+    E_REPAIR --> E_TEST
+
+    E_FAULT -- 否 --> duty
+
+    subgraph duty[值班阶段]
+        direction TD
+        D_DUTY[值班] --> D_TEST[测试]
+        D_TEST --> D_FAULT{是否故障？}
+        D_FAULT -- 是 --> D_REPAIR[维修]
+        D_REPAIR --> D_DUTY
+        D_FAULT -- 否 --> D_DUTY
+    end

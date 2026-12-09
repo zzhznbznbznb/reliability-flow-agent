@@ -70,20 +70,29 @@ class OptimizationParameterSnapshot(StrictModel):
 class OptimizationTargets(StrictModel):
     overall_reliability_min: float | None = Field(default=None, ge=0, le=1)
     readiness_min: float | None = Field(default=None, ge=0, le=1)
+    end_availability_min: float | None = Field(default=None, ge=0, le=1)
 
     @model_validator(mode="after")
     def _require_one_target(self) -> "OptimizationTargets":
         if (
             self.overall_reliability_min is None
             and self.readiness_min is None
+            and self.end_availability_min is None
         ):
             raise ValueError("至少需要设置一个优化目标")
+        if self.readiness_min is not None and self.end_availability_min is not None:
+            raise ValueError("时间完好度目标与截止完好率目标不能同时设置")
         return self
+
+    @property
+    def availability_target(self) -> float | None:
+        return self.end_availability_min if self.end_availability_min is not None else self.readiness_min
 
     def to_evaluation_targets(self) -> EvaluationTargets:
         return EvaluationTargets(
             overall_reliability_min=self.overall_reliability_min,
             readiness_min=self.readiness_min,
+            end_availability_min=self.end_availability_min,
         )
 
 
@@ -99,7 +108,13 @@ class OptimizationRequest(StrictModel):
     reliability_step_unit: SimulationUnit = "day"
     targets: OptimizationTargets
     parameters: list[OptimizationParameterValue] = Field(min_length=1)
-    max_iterations: int = Field(default=20, ge=1, le=200)
+    # One candidate parameter vector is evaluated with this many independent
+    # simulation replications.  The optimizer uses the sample means, not an
+    # individual stochastic result, to decide whether targets are met.
+    samples_per_candidate: int = Field(default=1, ge=1, le=10_000)
+    # Kept for API compatibility with historical jobs.  New jobs leave this
+    # unset and end on a target, exhausted candidate space, or user cancel.
+    max_iterations: int | None = Field(default=None, ge=1, le=200)
 
     @model_validator(mode="after")
     def _unique_parameter_ids(self) -> "OptimizationRequest":
@@ -114,12 +129,28 @@ class OptimizationIterationSummary(StrictModel):
     parameters: list[OptimizationParameterSnapshot] = Field(default_factory=list)
     overall_reliability: float = Field(ge=0, le=1)
     readiness: float | None = Field(default=None, ge=0, le=1)
+    end_availability: float | None = Field(default=None, ge=0, le=1)
+    end_availability_time: float | None = None
+    end_availability_basis: Literal["simulation_end_snapshot", "storage_duty_snapshot"] | None = None
     met: bool
     score: list[float] = Field(default_factory=list)
     best: bool = False
     window_truncated: bool = False
     pending_entity_count: int = Field(default=0, ge=0)
     open_repair_count: int = Field(default=0, ge=0)
+    sample_count: int = Field(default=1, ge=1)
+
+
+class OptimizationSampleRecord(StrictModel):
+    """One reproducible Monte-Carlo replication of a candidate vector."""
+
+    sample_index: int = Field(ge=1)
+    random_seed: int = Field(ge=0)
+    overall_reliability: float = Field(ge=0, le=1)
+    readiness: float | None = Field(default=None, ge=0, le=1)
+    end_availability: float | None = Field(default=None, ge=0, le=1)
+    simulation: SimulationResult
+    evaluation: EvaluationResult
 
 
 class OptimizationIterationRecord(StrictModel):
@@ -146,6 +177,8 @@ class OptimizationIterationRecord(StrictModel):
     pending_entity_count: int = Field(default=0, ge=0)
     open_repair_count: int = Field(default=0, ge=0)
     metric_semantics_version: str = METRIC_SEMANTICS_VERSION
+    sample_count: int = Field(default=1, ge=1)
+    samples: list[OptimizationSampleRecord] = Field(default_factory=list)
 
 
 class OptimizationJobManifest(StrictModel):
@@ -163,6 +196,7 @@ class OptimizationJobManifest(StrictModel):
     reliability_revision: int = Field(ge=1)
     reliability_hash: str
     base_seed: int
+    seed_strategy: Literal["per_iteration_v1", "common_samples_v2"] = "per_iteration_v1"
     simulation_unit: SimulationUnit
     entity_count: int = Field(ge=1)
     simulation_start: float
@@ -174,9 +208,13 @@ class OptimizationJobManifest(StrictModel):
     selected_parameters: list[OptimizationParameterDefinition] = Field(
         default_factory=list
     )
-    max_iterations: int = Field(ge=1)
+    max_iterations: int | None = Field(default=None, ge=1)
+    samples_per_candidate: int = Field(default=1, ge=1)
     current_iteration: int = Field(default=0, ge=0)
     completed_iterations: int = Field(default=0, ge=0)
+    completed_simulations: int = Field(default=0, ge=0)
+    current_sample: int = Field(default=0, ge=0)
+    current_sample_target: int = Field(default=0, ge=0)
     iterations: list[OptimizationIterationSummary] = Field(default_factory=list)
     best_iteration: int | None = Field(default=None, ge=1)
     best_parameters: list[OptimizationParameterSnapshot] = Field(
@@ -184,6 +222,7 @@ class OptimizationJobManifest(StrictModel):
     )
     best_overall_reliability: float | None = Field(default=None, ge=0, le=1)
     best_readiness: float | None = Field(default=None, ge=0, le=1)
+    best_end_availability: float | None = Field(default=None, ge=0, le=1)
     initial_parameters: list[OptimizationParameterSnapshot] = Field(
         default_factory=list
     )
@@ -235,6 +274,7 @@ __all__ = [
     "OptimizationJobManifest",
     "OptimizationParameterDefinition",
     "OptimizationParameterSnapshot",
+    "OptimizationSampleRecord",
     "OptimizationParameterType",
     "OptimizationParameterValue",
     "OptimizationRequest",

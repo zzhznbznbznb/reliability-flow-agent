@@ -6,6 +6,7 @@ import {
   DEFAULT_RELIABILITY_STEP_UNIT,
   buildEvaluationTargets,
   formatNumber,
+  formatFaultRate,
   formatPercent,
   formatReliabilityStep,
   formatSimulationError,
@@ -26,6 +27,17 @@ test("formatNumber preserves N/A instead of inventing zero", () => {
   assert.equal(formatNumber(0.1234567, 4), "0.1235");
   assert.equal(formatNumber(null), "N/A");
   assert.equal(formatNumber(undefined), "N/A");
+});
+
+test("fault rates retain small nonzero values and full precision", () => {
+  assert.equal(formatFaultRate(3.515625e-7), "0.0000003515625");
+  assert.equal(formatFaultRate(9.375e-7), "0.0000009375");
+  assert.equal(formatFaultRate(1e-12), "0.000000000001");
+  assert.equal(formatFaultRate(-1.25e-7), "-0.000000125");
+  assert.equal(formatFaultRate(1e21), "1000000000000000000000");
+  assert.equal(formatFaultRate(0.00020250196519318707), "0.00020250196519318707");
+  assert.equal(formatFaultRate(0), "0");
+  assert.equal(formatFaultRate(null), "N/A");
 });
 
 test("new reliability step defaults to one day", () => {
@@ -49,7 +61,8 @@ test("target status labels and tones are stable", () => {
   assert.equal(targetStatusTone("not_achieved"), "bad");
   assert.equal(targetStatusTone("unevaluable"), "warn");
   assert.equal(targetMetricLabel("overall_reliability"), "装备使用可靠度");
-  assert.equal(targetMetricLabel("readiness"), "战备完好度");
+  assert.equal(targetMetricLabel("readiness"), "历史时间完好度");
+  assert.equal(targetMetricLabel("end_availability"), "装备完好率");
 });
 
 test("time-plan diagnostics include the involved node", () => {

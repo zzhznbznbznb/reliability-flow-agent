@@ -518,6 +518,21 @@ def test_stage_theoretical_survival_multiplies_all_visits() -> None:
     assert node.visit_count == 2
 
 
+def test_stage_theoretical_survival_respects_saved_runtime_version() -> None:
+    process, reliability = _stage_process_and_reliability()
+    stage_entity = _stage_entity("e1", visits=1, elapsed=30.0)
+    samples = _stepwise_stage_samples("e1", lam=0.0015, steps=30)
+    result = make_result(process, reliability, [stage_entity], samples, simulation_end=30.0)
+    for version, expected in (
+        ("stepwise-cumulative/2.0", math.exp(-0.0015 * 465)),
+        ("stepwise-cumulative/4.0", math.exp(-0.0015 * 465)),
+        ("stepwise-exponential-conditional/3.0", math.exp(-0.0015 * 30)),
+    ):
+        result.runtime_semantic_version = version
+        evaluation = evaluate_simulation(process, reliability, result)
+        assert math.isclose(_node(evaluation, "n_storage").mean_entity_theoretical_reliability, expected, rel_tol=1e-12)
+
+
 def test_partial_stage_visit_uses_observed_exposure() -> None:
     process, reliability = _stage_process_and_reliability()
     stage_entity = _stage_entity("e1", visits=1, elapsed=10.0)

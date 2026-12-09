@@ -12,8 +12,8 @@ export const TARGET_STATUS_LABELS = {
 
 export const TARGET_METRIC_LABELS = {
   overall_reliability: "装备使用可靠度",
-  end_availability: "仿真结束可用性",
-  readiness: "战备完好度",
+  end_availability: "装备完好率",
+  readiness: "历史时间完好度",
 };
 
 export function formatPercent(value, digits = 4) {
@@ -28,6 +28,28 @@ export function formatNumber(value, digits = 6) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return "N/A";
   return numeric.toFixed(digits);
+}
+
+// Expand scientific notation without rounding away small nonzero rates.
+export function formatFaultRate(value) {
+  if (value === null || value === undefined || value === "") return "N/A";
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return "N/A";
+  const text = String(numeric);
+  if (!/[eE]/.test(text)) return text;
+  const [coefficient, exponentText] = text.toLowerCase().split("e");
+  const sign = coefficient.startsWith("-") ? "-" : "";
+  const unsigned = sign ? coefficient.slice(1) : coefficient;
+  const parts = unsigned.split(".");
+  const digits = parts.join("");
+  const decimalPosition = parts[0].length + Number(exponentText);
+  if (decimalPosition <= 0) {
+    return `${sign}0.${"0".repeat(-decimalPosition)}${digits}`;
+  }
+  if (decimalPosition >= digits.length) {
+    return `${sign}${digits}${"0".repeat(decimalPosition - digits.length)}`;
+  }
+  return `${sign}${digits.slice(0, decimalPosition)}.${digits.slice(decimalPosition)}`;
 }
 
 export function formatReliabilityStep(
@@ -117,12 +139,12 @@ export function buildTargetsFromProject(project) {
   );
   const readiness = parseOptionalTarget(
     project.readiness_target,
-    "战备完好度目标",
+    "装备完好率目标",
   );
   if (reliability.error || readiness.error) return null;
   return {
     overall_reliability_min: reliability.value,
-    readiness_min: readiness.value,
+    end_availability_min: readiness.value,
   };
 }
 

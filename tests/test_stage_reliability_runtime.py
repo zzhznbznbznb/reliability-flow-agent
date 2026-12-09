@@ -78,7 +78,7 @@ def test_reference_nested_flow_is_structure_valid() -> None:
 
 def test_zero_failure_rates_keep_all_entities_available() -> None:
     process, reliability, result = _run(entities=3, horizon=60)
-    assert result.runtime_semantic_version == "stepwise-cumulative/2.0"
+    assert result.runtime_semantic_version == "stepwise-exponential-conditional/3.0"
     assert result.reliability_sampling_mode == "stepwise"
     assert result.total_failure_count == 0
     assert all(entity.failure_count == 0 for entity in result.entities)
@@ -117,9 +117,9 @@ def test_stage_sampling_matches_exponential_formula() -> None:
             math.exp(-0.002 * sample.cumulative_exposure)
         )
         assert sample.step_failure_probability == pytest.approx(
-            -math.expm1(-0.002 * sample.cumulative_exposure)
+            -math.expm1(-0.002 * sample.exposure_time)
         )
-        assert sample.probability_semantics == "cumulative_exposure"
+        assert sample.probability_semantics == "conditional_hazard"
         assert 0 <= sample.random_value <= 1
     failure_samples = [s for s in storage_samples if s.failure_occurred]
     if failure_samples:
@@ -138,6 +138,30 @@ def test_lambda1_only_affects_storage_stage() -> None:
     assert all(record.stage_task_id == "s_store" for record in failure_records)
 
 
+def test_exponential_partial_step_uses_actual_interval_length() -> None:
+    _, _, result = _run(lambda1=0.002, ft=0.0, entities=1, horizon=1.5, seed=11)
+    samples = [sample for sample in result.reliability_samples if sample.host_node_id == "n_storage"]
+    assert [sample.exposure_time for sample in samples] == pytest.approx([1.0, 0.5])
+    for sample in samples:
+        assert sample.step_failure_probability == pytest.approx(
+            -math.expm1(-0.002 * sample.exposure_time)
+        )
+    assert math.prod(1 - sample.step_failure_probability for sample in samples) == pytest.approx(
+        math.exp(-0.002 * 1.5)
+    )
+
+
+def test_daily_ten_percent_three_days_matches_customer_example() -> None:
+    lam = -math.log(0.9)
+    _, _, result = _run(lambda1=lam, ft=0.0, entities=1, horizon=3.0, seed=11)
+    samples = [sample for sample in result.reliability_samples if sample.host_node_id == "n_storage"]
+    assert len(samples) == 3
+    assert all(sample.step_failure_probability == pytest.approx(0.1) for sample in samples)
+    assert all(sample.failure_occurred == (sample.random_value < 0.1) for sample in samples)
+    assert math.prod(1 - sample.step_failure_probability for sample in samples) == pytest.approx(0.9 ** 3)
+    assert 1 - math.prod(1 - sample.step_failure_probability for sample in samples) == pytest.approx(0.271)
+
+
 def test_lambda2_only_affects_duty_stage() -> None:
     _, _, result = _run(lambda1=0.0, lambda2=0.05, ft=0.0, entities=20, seed=22)
     failure_records = [
@@ -148,7 +172,7 @@ def test_lambda2_only_affects_duty_stage() -> None:
     assert all(record.stage_task_id == "d_duty" for record in failure_records)
 
 
-def test_stepwise_sampling_matches_cumulative_exposure_survival() -> None:
+def test_stepwise_sampling_matches_exponential_survival() -> None:
     entities = 800
     lam = 0.001
     _, _, result = _run(
@@ -163,10 +187,8 @@ def test_stepwise_sampling_matches_cumulative_exposure_survival() -> None:
         1 for entity in result.entities if entity.failure_records
     )
     empirical = failed / entities
-    # Daily cumulative sampling over 30 days:
-    # survival = product(exp(-lambda * k), k=1..30)
-    cumulative_expected = 1 - math.exp(-lam * 30 * 31 / 2)
-    assert abs(empirical - cumulative_expected) < 0.05
+    expected = 1 - math.exp(-lam * 30)
+    assert abs(empirical - expected) < 0.02
     storage_samples = [
         sample
         for sample in result.reliability_samples
@@ -175,7 +197,7 @@ def test_stepwise_sampling_matches_cumulative_exposure_survival() -> None:
     assert storage_samples
     assert all(
         sample.step_failure_probability == pytest.approx(
-            -math.expm1(-lam * sample.cumulative_exposure)
+            -math.expm1(-lam * sample.exposure_time)
         )
         for sample in storage_samples
     )

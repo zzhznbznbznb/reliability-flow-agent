@@ -61,6 +61,10 @@ class AgentUnavailable(AgentError):
     pass
 
 
+class AgentAttachmentNotFound(AgentError):
+    pass
+
+
 @dataclass
 class AgentTask:
     task_id: str
@@ -89,6 +93,14 @@ class AgentTask:
     current_message_id: str | None = None
     current_text: str = ""
     context: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class AgentAttachment:
+    attachment_id: str
+    filename: str
+    content: str
+    created_at: datetime = field(default_factory=_utc_now)
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -227,6 +239,7 @@ class AgentSession:
         self.current_tool: str | None = None
         self.tasks: dict[str, AgentTask] = {}
         self.messages: list[dict[str, Any]] = []
+        self.attachments: dict[str, AgentAttachment] = {}
         self.candidate_process_ir: dict[str, Any] | None = None
         self.process_validation: dict[str, Any] | None = None
         self.requirement_analysis: dict[str, Any] | None = None
@@ -292,6 +305,34 @@ class AgentSession:
         if self.current_task_id is None:
             return None
         return self.tasks.get(self.current_task_id)
+
+    def add_attachment(self, *, filename: str, content: str) -> AgentAttachment:
+        # A development reload can retain a session created before attachment
+        # support was introduced. Make the new capability safe for that
+        # already-active session instead of returning an internal error.
+        if not hasattr(self, "attachments"):
+            self.attachments = {}
+        attachment = AgentAttachment(
+            attachment_id=_new_id("att"), filename=filename, content=content
+        )
+        self.attachments[attachment.attachment_id] = attachment
+        self.last_activity = _utc_now()
+        return attachment
+
+    def consume_attachments(
+        self, attachment_ids: list[str] | None
+    ) -> list[AgentAttachment]:
+        if not hasattr(self, "attachments"):
+            self.attachments = {}
+        attachments: list[AgentAttachment] = []
+        for attachment_id in attachment_ids or []:
+            attachment = self.attachments.pop(attachment_id, None)
+            if attachment is None:
+                raise AgentAttachmentNotFound(
+                    f"附件不存在或已被使用: {attachment_id}"
+                )
+            attachments.append(attachment)
+        return attachments
 
     def start_task(
         self,
@@ -1024,11 +1065,32 @@ class AgentSessionManager:
         session_id: str,
         message: str,
         context: dict[str, Any] | None = None,
+        attachment_ids: list[str] | None = None,
     ) -> AgentTask:
         session = self.get_session(session_id)
         async with session._lock:
+            if session.current_task() is not None:
+                raise AgentSessionBusy("当前会话已有正在执行的 Agent 任务。")
+            attachments = session.consume_attachments(attachment_ids)
             task = session.start_task(message=message, context=context)
-        prompt = build_agent_prompt(message, context)
+        attachment_prompt = "\n\n".join(
+            "\n".join(
+                [
+                    f"[attached Mermaid source: {attachment.filename}]",
+                    "Treat this source as the authoritative workflow structure. "
+                    "Extract nodes, edges, directions, and branch labels. "
+                    "Do not invent unsupported or ambiguous semantics; explain them.",
+                    "```mermaid",
+                    attachment.content,
+                    "```",
+                ]
+            )
+            for attachment in attachments
+        )
+        prompt_message = "\n\n".join(
+            part for part in [message, attachment_prompt] if part
+        )
+        prompt = build_agent_prompt(prompt_message, context)
         try:
             await session.client.prompt(prompt)
         except Exception as exc:
@@ -1062,6 +1124,7 @@ class AgentSessionManager:
 
 
 __all__ = [
+    "AgentAttachmentNotFound",
     "AgentError",
     "AgentSession",
     "AgentSessionBusy",

@@ -167,12 +167,11 @@ def runtime_contract() -> dict[str, Any]:
                 "test modules carry detection_rate (Ft), never lambda.",
                 "Storage and duty stage modules share one cumulative exposure "
                 "clock; repair completion resets it.",
-                "Stage sampling uses P_fail(t)=1-exp(-lambda*t) for exponential "
-                "and P_fail(t)=1-exp(-((t/eta)**beta)) for Weibull, where t is "
-                "the shared cumulative exposure. It is not a constant "
-                "conditional-hazard model.",
-                "Runtime semantic version stepwise-cumulative/2.0 identifies "
-                "this sampling rule.",
+                "Exponential stage sampling draws independently at each step "
+                "against conditional interval risk 1-exp(-lambda*step_duration). "
+                "Weibull stages retain cumulative exposure sampling.",
+                "Runtime semantic version stepwise-exponential-conditional/3.0 "
+                "identifies this mixed sampling rule.",
             ],
         },
         "agent_rules": {

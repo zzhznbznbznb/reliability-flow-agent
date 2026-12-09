@@ -26,11 +26,13 @@ class ApiFakeClient:
         self.settings = settings
         self.session_id = session_id
         self.on_event = on_event
+        self.prompts = []
 
     async def start(self) -> None:
         return None
 
     async def prompt(self, message: str):
+        self.prompts.append(message)
         asyncio.create_task(self._emit())
         return {"success": True, "data": {"disposition": "started"}}
 
@@ -143,6 +145,49 @@ def test_agent_api_session_lifecycle_and_sse(tmp_path) -> None:
         assert deleted.status_code == 200
         missing = client.get(f"/api/agent/sessions/{session_id}")
         assert missing.status_code == 404
+
+
+def test_agent_api_uploads_mermaid_then_sends_attachment_to_agent(tmp_path) -> None:
+    settings = replace(get_settings(), agent_session_dir=tmp_path / "sessions")
+    manager = AgentSessionManager(
+        settings, client_factory=lambda **kwargs: ApiFakeClient(**kwargs)
+    )
+    app = _app(tmp_path, manager)
+
+    with TestClient(app) as client:
+        session_id = client.post("/api/agent/sessions").json()["session_id"]
+        uploaded = client.post(
+            f"/api/agent/sessions/{session_id}/attachments",
+            files={
+                "file": (
+                    "workflow.mmd",
+                    b"flowchart TD\n  A[Start] --> B[End]\n",
+                    "text/plain",
+                )
+            },
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        attachment_id = uploaded.json()["attachment_id"]
+
+        sent = client.post(
+            f"/api/agent/sessions/{session_id}/messages",
+            json={
+                "message": "请转换为流程图",
+                "attachment_ids": [attachment_id],
+            },
+        )
+        assert sent.status_code == 202, sent.text
+        session = manager.sessions[session_id]
+        prompt = session.client.prompts[-1]
+        assert "[attached Mermaid source: workflow.mmd]" in prompt
+        assert "flowchart TD" in prompt
+        assert attachment_id not in session.attachments
+
+        invalid = client.post(
+            f"/api/agent/sessions/{session_id}/attachments",
+            files={"file": ("workflow.png", b"not an image", "image/png")},
+        )
+        assert invalid.status_code == 415
 
 
 def test_simulation_result_endpoint_publishes_real_stored_experiment(tmp_path) -> None:

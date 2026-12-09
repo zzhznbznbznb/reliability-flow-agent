@@ -141,11 +141,11 @@ def test_explanations_are_deterministic_and_respect_na() -> None:
     node_text = explain_node(evaluation, "work")
     assert "R_e" in overall_text
     assert "A_e" in overall_text
-    assert "仿真结束可用性 A_e = 100.0000%" in overall_text
+    assert "装备完好率 A_e = 100.0000%" in overall_text
     assert "快照" in overall_text
     assert "流程结束" in overall_text
     assert "failure_time" in overall_text
-    assert "simulation_end" in overall_text
+    assert "指定统计时刻" in overall_text
     assert "N/A" in node_text
     assert "联合" in node_text
     assert "因果" in overall_text

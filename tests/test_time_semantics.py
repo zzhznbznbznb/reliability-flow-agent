@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.domain.process_ir import ProcessSpec
-from app.domain.time_semantics import build_node_time_semantics
+from app.domain.time_semantics import build_node_time_semantics, is_test_name
 from app.domain.validation import validate_process
 from app.optimization.parameters import validate_candidate
 from app.simulation.config import SimulationConfig
@@ -9,6 +9,22 @@ from app.simulation.engine import run_simulation
 from app.simulation.readiness import check_simulation_readiness
 from app.simulation.time_plan import TimePlanError, build_time_plan
 from tests.helpers import document_from_spec, reliability_document_from_process
+
+
+def test_test_names_include_qualified_and_synonym_names() -> None:
+    for name in ("测试（贮存阶段）", "值班检测", "设备检验", "故障检查", "功能试验"):
+        assert is_test_name(name)
+    assert not is_test_name("贮存活动")
+    assert not is_test_name("维修（装舰后测试）")
+
+
+def test_nested_qualified_test_names_do_not_require_duration() -> None:
+    spec = _equipment_support_spec()
+    storage = spec["nodes"][1]["subflow"]["nodes"][2]
+    storage["name"] = "测试（贮存阶段）"
+    semantics = build_node_time_semantics(document_from_spec(ProcessSpec.model_validate(spec)), None)
+    assert semantics.is_test("storage_test")
+    assert not semantics.requires_duration("storage_test")
 
 
 def _task(

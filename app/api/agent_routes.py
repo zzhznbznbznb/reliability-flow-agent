@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
@@ -17,6 +18,7 @@ from app.agent.requirements import (
 )
 from app.agent.rpc_client import PiRpcError, PiRpcUnavailable
 from app.agent.session import (
+    AgentAttachmentNotFound,
     AgentError,
     AgentSessionBusy,
     AgentSessionNotFound,
@@ -27,11 +29,13 @@ from app.domain.process_ir import StrictModel
 from app.experiments.store import ExperimentNotFound, ExperimentStore
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
+logger = logging.getLogger(__name__)
 
 
 class AgentMessageRequest(StrictModel):
     message: str = Field(min_length=1, max_length=100000)
     context: dict[str, Any] | None = None
+    attachment_ids: list[str] = Field(default_factory=list, max_length=1)
 
 
 class SimulationResultRequest(StrictModel):
@@ -41,6 +45,11 @@ class SimulationResultRequest(StrictModel):
 class ProcessProposalValidationRequest(StrictModel):
     spec: Any
     analysis: dict[str, Any] | None = None
+
+
+_MERMAID_SUFFIXES = (".mmd", ".mermaid", ".txt")
+_MAX_MERMAID_BYTES = 128 * 1024
+_MAX_MERMAID_CHARACTERS = 60_000
 
 
 @router.post("/requirements/analyze")
@@ -173,11 +182,17 @@ def _agent_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=404, detail=str(exc))
     if isinstance(exc, AgentSessionBusy):
         return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, AgentAttachmentNotFound):
+        return HTTPException(status_code=404, detail=str(exc))
     if isinstance(exc, (PiRpcUnavailable, AgentUnavailable)):
         return HTTPException(status_code=503, detail=str(exc))
     if isinstance(exc, (PiRpcError, AgentError)):
         return HTTPException(status_code=502, detail=str(exc))
-    return HTTPException(status_code=500, detail="Agent 服务内部错误。")
+    logger.exception("Unexpected Agent API error", exc_info=exc)
+    return HTTPException(
+        status_code=500,
+        detail=f"Agent 服务初始化失败（{type(exc).__name__}）: {exc}",
+    )
 
 
 @router.get("/health")
@@ -230,7 +245,7 @@ async def send_agent_message(
 ) -> dict[str, Any]:
     try:
         task = await manager.send_message(
-            session_id, body.message, body.context
+            session_id, body.message, body.context, body.attachment_ids
         )
     except Exception as exc:
         raise _agent_error(exc) from exc
@@ -238,6 +253,54 @@ async def send_agent_message(
         "session_id": session_id,
         "task_id": task.task_id,
         "status": task.status,
+    }
+
+
+@router.post("/sessions/{session_id}/attachments", status_code=201)
+async def upload_agent_mermaid_attachment(
+    session_id: str,
+    file: UploadFile = File(...),
+    manager=Depends(get_agent_manager),
+) -> dict[str, Any]:
+    """Accept one UTF-8 Mermaid file for the next message in this session."""
+    filename = file.filename or "workflow.mmd"
+    if not filename.lower().endswith(_MERMAID_SUFFIXES):
+        raise HTTPException(
+            status_code=415,
+            detail="仅支持 Mermaid 纯文本文件：.mmd、.mermaid 或 .txt。",
+        )
+    try:
+        raw = await file.read(_MAX_MERMAID_BYTES + 1)
+        if len(raw) > _MAX_MERMAID_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Mermaid 文件不能超过 {_MAX_MERMAID_BYTES} 字节。",
+            )
+        content = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="Mermaid 文件必须使用 UTF-8 编码。",
+        ) from exc
+    finally:
+        await file.close()
+    if not content.strip():
+        raise HTTPException(status_code=422, detail="Mermaid 文件不能为空。")
+    if len(content) > _MAX_MERMAID_CHARACTERS:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Mermaid 文件不能超过 {_MAX_MERMAID_CHARACTERS} 个字符。",
+        )
+    try:
+        attachment = manager.get_session(session_id).add_attachment(
+            filename=filename, content=content
+        )
+    except Exception as exc:
+        raise _agent_error(exc) from exc
+    return {
+        "attachment_id": attachment.attachment_id,
+        "filename": attachment.filename,
+        "char_count": len(content),
     }
 
 

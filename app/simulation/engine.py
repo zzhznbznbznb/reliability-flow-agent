@@ -975,11 +975,7 @@ class SimulationRuntime:
         task_kind = self.time_semantics.kind_for(node.id)
         test_config = self.test_config_by_node.get(node.id)
         if task_kind == "test" or test_config is not None:
-            if test_config is not None and test_config.test_time is not None:
-                return float(test_config.test_time)
-            if node.duration is None:
-                return 0.0
-            return float(node.duration)
+            return 0.0
         if node.duration is None:
             if task_kind == "ordinary_task":
                 return 0.0
@@ -1780,7 +1776,7 @@ class SimulationRuntime:
                 reliability = math.exp(-lam * elapsed)
                 step_probability = (
                     _exponential_cumulative_failure_probability(
-                        lam, elapsed
+                        lam, length
                     )
                 )
             failed = random_value < step_probability
@@ -1803,7 +1799,10 @@ class SimulationRuntime:
                         else None
                     ),
                     step_failure_probability=step_probability,
-                    probability_semantics="cumulative_exposure",
+                    probability_semantics=(
+                        "conditional_hazard" if distribution == "exponential"
+                        else "cumulative_exposure"
+                    ),
                     exposure_time=length,
                     reliability_probability=reliability,
                     random_value=random_value,
@@ -1860,7 +1859,10 @@ class SimulationRuntime:
                 "failure_time": failure_time,
                 "failure_random": failure_random,
                 "failure_probability": failure_probability,
-                "probability_semantics": "cumulative_exposure",
+                "probability_semantics": (
+                    "conditional_hazard" if distribution == "exponential"
+                    else "cumulative_exposure"
+                ),
                 "partial": partial,
             },
         )

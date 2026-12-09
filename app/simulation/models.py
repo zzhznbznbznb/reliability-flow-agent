@@ -13,9 +13,9 @@ from app.simulation.config import (
     SimulationUnit,
 )
 
-# Cumulative-exposure stepwise sampling:
-# P_fail(t) = 1 - exp(-lambda * t) where t is shared cumulative exposure.
-RUNTIME_SEMANTIC_VERSION = "stepwise-cumulative/2.0"
+# Exponential stages use conditional interval risk; Weibull retains cumulative
+# exposure sampling. This matches the saved 3.0 runtime semantics.
+RUNTIME_SEMANTIC_VERSION = "stepwise-exponential-conditional/3.0"
 
 
 class SimulationIssue(StrictModel):

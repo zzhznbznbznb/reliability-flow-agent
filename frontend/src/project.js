@@ -36,7 +36,7 @@ export const PROJECT_FIELDS = [
   },
   {
     key: "readiness_target",
-    label: "战备完好度目标值",
+    label: "装备完好率目标值",
     kind: "number",
     required: false,
     min: 0,
@@ -128,8 +128,8 @@ export function validateProject(project) {
   }
   const readiness = parseTarget(source.readiness_target);
   if (readiness.error) {
-    fieldErrors.readiness_target = `战备完好度目标值：${readiness.error}`;
-    missing.push("战备完好度目标值");
+    fieldErrors.readiness_target = `装备完好率目标值：${readiness.error}`;
+    missing.push("装备完好率目标值");
   }
   if (
     reliability.value === null &&
@@ -139,7 +139,7 @@ export function validateProject(project) {
   ) {
     fieldErrors.reliability_target = "至少填写一个目标值";
     fieldErrors.readiness_target = "至少填写一个目标值";
-    missing.push("目标值（装备使用可靠度或战备完好度至少一个）");
+    missing.push("目标值（装备使用可靠度或装备完好率至少一个）");
   }
   const unit = String(source.simulation_unit ?? "").trim();
   if (!SIMULATION_UNIT_VALUES.includes(unit)) {
@@ -201,6 +201,6 @@ export function buildTargetsFromProject(project) {
   if (!validation.valid) return null;
   return {
     overall_reliability_min: validation.values.reliability_target,
-    readiness_min: validation.values.readiness_target,
+    end_availability_min: validation.values.readiness_target,
   };
 }

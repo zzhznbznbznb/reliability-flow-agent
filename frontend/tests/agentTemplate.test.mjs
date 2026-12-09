@@ -43,3 +43,15 @@ test("use-template button stays wired to the fill handler", () => {
   assert.ok(source.includes("onClick={insertTemplate}"));
   assert.ok(source.includes("使用模板"));
 });
+
+test("composer supports a constrained Mermaid text attachment", () => {
+  for (const phrase of [
+    'const MERMAID_FILE_TYPES = ".mmd,.mermaid,.txt,text/plain"',
+    "MAX_MERMAID_BYTES = 128 * 1024",
+    "仅支持 Mermaid 纯文本文件",
+    "Mermaid · {mermaidFile.name}",
+    "附加 Mermaid",
+  ]) {
+    assert.ok(source.includes(phrase), `missing Mermaid attachment behavior: ${phrase}`);
+  }
+});

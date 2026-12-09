@@ -64,7 +64,7 @@ const DEFAULT_SIMULATION_FORM = {
   failure_sampling: "time_to_failure",
   reliability_step: DEFAULT_RELIABILITY_STEP,
   reliability_step_unit: DEFAULT_RELIABILITY_STEP_UNIT,
-  max_iterations: "20",
+  samples_per_candidate: "20",
 };
 
 const AGENT_EVENT_TYPES = [
@@ -344,7 +344,6 @@ export default function App() {
   const [optimizationJobState, setOptimizationJobState] = useState(null);
   const [optimizationIterations, setOptimizationIterations] = useState([]);
   const [optimizationCatalog, setOptimizationCatalog] = useState([]);
-  const [optimizationSelectedIds, setOptimizationSelectedIds] = useState([]);
   const [optimizationLoading, setOptimizationLoading] = useState(false);
   const [optimizationBusy, setOptimizationBusy] = useState(false);
   const [optimizationApplying, setOptimizationApplying] = useState(false);
@@ -364,6 +363,7 @@ export default function App() {
   const agentEventSourceRef = useRef(null);
   const agentSessionPromiseRef = useRef(null);
   const agentTaskContextRef = useRef({});
+  const agentProposalTasksRef = useRef(new Set());
   const agentStateRef = useRef({});
   const agentStatusRef = useRef("disconnected");
   const agentLastSeqRef = useRef(0);
@@ -504,6 +504,7 @@ export default function App() {
     }
     agentLastSeqRef.current = 0;
     agentTaskContextRef.current = {};
+    agentProposalTasksRef.current.clear();
     setAgentSessionId(null);
     setAgentBusy(false);
     setAgentStatus("disconnected");
@@ -740,7 +741,6 @@ export default function App() {
       setOptimizationJobState(null);
       setOptimizationIterations([]);
       setOptimizationCatalog([]);
-      setOptimizationSelectedIds([]);
       setOptimizationError("");
       setMessages([
         ...INITIAL_MESSAGES,
@@ -1545,14 +1545,6 @@ export default function App() {
     setSimulationForm((current) => ({ ...current, [key]: value }));
   }, []);
 
-  const toggleOptimizationParameter = useCallback((parameterId) => {
-    setOptimizationSelectedIds((current) =>
-      current.includes(parameterId)
-        ? current.filter((item) => item !== parameterId)
-        : [...current, parameterId],
-    );
-  }, []);
-
   const startOptimization = useCallback(async () => {
     if (optimizationBusy) return;
     setSimulationOpen(true);
@@ -1593,13 +1585,13 @@ export default function App() {
 
     const selectedCatalog = optimizationCatalog.filter(
       (parameter) =>
-        optimizationSelectedIds.includes(parameter.parameter_id) &&
+        parameter.parameter_type === "stage_lambda" &&
         parameter.optimizable &&
         parameter.current_value !== null &&
         parameter.current_value !== undefined,
     );
-    if (selectedCatalog.length === 0) {
-      fail("请至少选择一个参与优化的参数。");
+    if (selectedCatalog.length !== 2) {
+      fail("请先配置贮存和值班两个阶段的故障率 λ。");
       return;
     }
 
@@ -1609,7 +1601,7 @@ export default function App() {
     );
     const readinessTarget = parseOptionalTarget(
       project.readiness_target,
-      "战备完好率目标",
+      "装备完好率目标",
     );
     if (reliabilityTarget.error) {
       fail(reliabilityTarget.error);
@@ -1629,9 +1621,9 @@ export default function App() {
       fail("导弹总数量必须是大于等于 1 的整数。");
       return;
     }
-    const maxIterations = Number(simulationForm.max_iterations);
-    if (!Number.isInteger(maxIterations) || maxIterations < 1) {
-      fail("优化执行轮数必须是大于等于 1 的整数。");
+    const samplesPerCandidate = Number(simulationForm.samples_per_candidate);
+    if (!Number.isInteger(samplesPerCandidate) || samplesPerCandidate < 1) {
+      fail("每组参数仿真次数 N 必须是大于等于 1 的整数。");
       return;
     }
     const simulationStart = Number(simulationForm.simulation_start ?? 0);
@@ -1640,8 +1632,8 @@ export default function App() {
       return;
     }
     const baseSeed = Number(simulationForm.random_seed);
-    if (!Number.isInteger(baseSeed) || baseSeed < 0) {
-      fail("随机种子必须是大于等于 0 的整数。");
+    if (String(simulationForm.random_seed ?? "").trim() === "" || !Number.isSafeInteger(baseSeed) || baseSeed < 0) {
+      fail("基础随机种子必须是 0 到 9007199254740991 之间的整数。");
       return;
     }
     const reliabilityStep = Number(simulationForm.reliability_step);
@@ -1667,13 +1659,13 @@ export default function App() {
         DEFAULT_RELIABILITY_STEP_UNIT,
       targets: {
         overall_reliability_min: reliabilityTarget.value,
-        readiness_min: readinessTarget.value,
+        end_availability_min: readinessTarget.value,
       },
       parameters: selectedCatalog.map((parameter) => ({
         parameter_id: parameter.parameter_id,
         initial_value: Number(parameter.current_value),
       })),
-      max_iterations: maxIterations,
+      samples_per_candidate: samplesPerCandidate,
     };
 
     setOptimizationBusy(true);
@@ -1692,7 +1684,6 @@ export default function App() {
     latestVersion,
     optimizationBusy,
     optimizationCatalog,
-    optimizationSelectedIds,
     processId,
     project,
     reliabilityDraftDirty,
@@ -1757,14 +1748,12 @@ export default function App() {
     setOptimizationJobState(null);
     setOptimizationIterations([]);
     setOptimizationCatalog([]);
-    setOptimizationSelectedIds([]);
     setOptimizationError("");
   }, [processId, viewingVersion]);
 
   useEffect(() => {
     if (!processId || !viewingVersion || reliabilityStatus !== "bound") {
       setOptimizationCatalog([]);
-      setOptimizationSelectedIds([]);
       setOptimizationLoading(false);
       return undefined;
     }
@@ -1779,7 +1768,6 @@ export default function App() {
       .then((data) => {
         if (cancelled) return;
         setOptimizationCatalog(data.parameters || []);
-        setOptimizationSelectedIds([]);
       })
       .catch((error) => {
         if (cancelled) return;
@@ -1961,6 +1949,7 @@ export default function App() {
     const taskId = payload.task_id || null;
 
     if (type === "assistant_delta") {
+      if (agentProposalTasksRef.current.has(taskId)) return;
       const messageId = data.message_id || `assistant:${taskId || "task"}`;
       const delta = data.delta || "";
       if (!delta) return;
@@ -1992,6 +1981,12 @@ export default function App() {
     }
 
     if (type === "assistant_message") {
+      if (agentProposalTasksRef.current.has(taskId)) {
+        const section = (data.text || "").match(/(?:^|\n)#{1,4}\s*(?:需要|请).{0,20}确认[^\n]*\n([\s\S]*?)(?=\n#{1,4}\s|\n<details|$)/);
+        const question = section?.[1]?.split("\n").map((line) => line.replace(/^\s*(?:[-*]|\d+[.、])\s*/, "").replace(/\*\*/g, "").trim()).find((line) => /[？?]/.test(line) && !/[`{}]/.test(line));
+        if (question) setMessages((current) => [...current, { id: `question:${data.message_id}`, role: "assistant", text: question, taskId }]);
+        return;
+      }
       const messageId = data.message_id || `assistant:${taskId || "task"}`;
       const text = data.text || "";
       if (!text) return;
@@ -2019,59 +2014,17 @@ export default function App() {
     }
 
     if (type === "tool_start") {
-      const id = `tool:${data.tool_call_id || `${taskId}:${data.tool_name}`}`;
-      setMessages((current) => {
-        const existing = current.some((message) => message.id === id);
-        const next = {
-          id,
-          role: "tool",
-          toolName: data.tool_name,
-          toolCallId: data.tool_call_id,
-          status: "running",
-          summary: data.args_summary || {},
-          taskId,
-        };
-        return existing
-          ? current.map((message) =>
-              message.id === id ? { ...message, ...next } : message,
-            )
-          : [...current, next];
-      });
       setCurrentTool(data.tool_name || null);
       return;
     }
 
     if (type === "tool_end") {
-      const id = `tool:${data.tool_call_id || `${taskId}:${data.tool_name}`}`;
-      setMessages((current) => {
-        const next = {
-          status: data.is_error ? "error" : "completed",
-          durationMs: data.duration_ms,
-          summary: data.summary || {},
-        };
-        const existing = current.some((message) => message.id === id);
-        if (existing) {
-          return current.map((message) =>
-            message.id === id ? { ...message, ...next } : message,
-          );
-        }
-        return [
-          ...current,
-          {
-            id,
-            role: "tool",
-            toolName: data.tool_name,
-            toolCallId: data.tool_call_id,
-            taskId,
-            ...next,
-          },
-        ];
-      });
       setCurrentTool(null);
       return;
     }
 
     if (type === "requirement_analysis") {
+      if (data.valid === false) return;
       const messageId = `analysis:${taskId || "task"}`;
       setMessages((current) => {
         const next = {
@@ -2117,6 +2070,12 @@ export default function App() {
     }
 
     if (type === "process_ir") {
+      if (taskId && data.spec && isStructureValid(data.validation)) {
+        agentProposalTasksRef.current.add(taskId);
+        setMessages((current) => current.filter(
+          (message) => !(message.taskId === taskId && message.role === "assistant"),
+        ));
+      }
       const messageId = `proposal:process:${taskId || "task"}`;
       const baseProcessId =
         data.base_process_id ||
@@ -2226,6 +2185,7 @@ export default function App() {
 
     if (type === "error") {
       const code = data.code || "agent_error";
+      if (code === "requirement_analysis_invalid") return;
       const fatal = ["agent_timeout", "pi_process_exit", "prompt_failed"].includes(
         code,
       );
@@ -2250,11 +2210,15 @@ export default function App() {
       setAgentBusy(false);
       setCurrentTool(null);
       setAgentStatus(data.status === "completed" ? "idle" : data.status || "idle");
-      setMessages((current) =>
-        current.map((message) =>
+      setMessages((current) => {
+        const updated = current.map((message) =>
           message.streaming ? { ...message, streaming: false } : message,
-        ),
-      );
+        );
+        if (data.status === "completed" && !data.has_process_ir && !data.has_reliability_ir && !updated.some((message) => message.taskId === taskId && (message.role === "assistant" || message.role === "clarification" || message.role === "error"))) {
+          updated.push({ id: `incomplete:${taskId}`, role: "error", taskId, text: "暂时无法生成流程，请检查需求描述后重试。" });
+        }
+        return updated;
+      });
     }
   }, []);
 
@@ -2386,13 +2350,20 @@ export default function App() {
   ]);
 
   const handleAgentSend = useCallback(
-    async (text) => {
-      const command = text.trim();
-      if (!command || agentBusy) return;
+    async (input) => {
+      const text = typeof input === "string" ? input : input?.text || "";
+      const mermaidFile = typeof input === "object" ? input?.mermaidFile : null;
+      const instruction = text.trim();
+      const hasMermaidFile = Boolean(mermaidFile?.file);
+      if ((!instruction && !hasMermaidFile) || agentBusy) return;
+      const command = instruction || "请将附加 Mermaid 文件转换为流程图。";
+      const displayText = hasMermaidFile
+        ? `${instruction || "请转换为流程图。"}\n\n已附加 Mermaid 文件：${mermaidFile.name}`
+        : command;
       setAgentBusy(true);
       setAgentStatus("sending");
       setCurrentTool(null);
-      appendMessage("user", command);
+      appendMessage("user", displayText);
       const context = buildAgentContext();
       const taskContext = {
         processId,
@@ -2403,7 +2374,19 @@ export default function App() {
       };
       try {
         const sessionId = await ensureAgentSession();
-        const result = await api.sendAgentMessage(sessionId, command, context);
+        const attachmentIds = hasMermaidFile
+          ? [
+              (
+                await api.uploadAgentMermaid(sessionId, mermaidFile.file)
+              ).attachment_id,
+            ]
+          : [];
+        const result = await api.sendAgentMessage(
+          sessionId,
+          command,
+          context,
+          attachmentIds,
+        );
         if (result?.task_id) {
           agentTaskContextRef.current[result.task_id] = taskContext;
         }
@@ -2420,10 +2403,21 @@ export default function App() {
             setAgentSessionId(data.session_id);
             setAgentStatus("ready");
             openAgentEvents(data.session_id);
+            const attachmentIds = hasMermaidFile
+              ? [
+                  (
+                    await api.uploadAgentMermaid(
+                      data.session_id,
+                      mermaidFile.file,
+                    )
+                  ).attachment_id,
+                ]
+              : [];
             const result = await api.sendAgentMessage(
               data.session_id,
               command,
               context,
+              attachmentIds,
             );
             if (result?.task_id) {
               agentTaskContextRef.current[result.task_id] = taskContext;
@@ -3114,12 +3108,10 @@ export default function App() {
             optimizationJob={optimizationJobState}
             optimizationIterations={optimizationIterations}
             optimizationCatalog={optimizationCatalog}
-            optimizationSelectedIds={optimizationSelectedIds}
             optimizationLoading={optimizationLoading}
             optimizationBusy={optimizationBusy}
             optimizationApplying={optimizationApplying}
             optimizationError={optimizationError}
-            onToggleOptimizationParameter={toggleOptimizationParameter}
             onStartOptimization={startOptimization}
             onCancelOptimization={cancelOptimization}
             onApplyOptimization={applyOptimization}
