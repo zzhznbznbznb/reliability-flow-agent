@@ -656,7 +656,7 @@ class OptimizationJobManager:
             reliability_revision=updated_reliability.revision,
             reliability_hash=compute_reliability_hash(updated_reliability),
             applied_iteration=index,
-            applied_parameters=record.parameters,
+            applied_parameters=iteration.parameters,
             process_created=process_created,
             reliability_created=reliability_created,
         )

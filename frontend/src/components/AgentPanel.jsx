@@ -565,7 +565,6 @@ export default function AgentPanel({
         <div className="composer-footer">
           <div className="composer-hints">
             <span>Enter 发送，Shift+Enter 换行</span>
-            <span>可附加 Mermaid 纯文本（.mmd / .mermaid / .txt）</span>
           </div>
           <div className="composer-actions">
             <button

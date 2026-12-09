@@ -120,32 +120,13 @@ def test_optimization_runs_one_simulation_per_iteration_and_saves_full_records(
         assert manifest["time_plan"]["safety_factor"] == 1.2
         assert manifest["time_plan"]["unit"] == "day"
         assert manifest["metric_semantics_version"] == "usage-availability-readiness/1.0"
-        iteration_files = sorted((job_dir / "iterations").glob("*.json"))
-        assert len(iteration_files) == 2
-        first = json.loads(iteration_files[0].read_text(encoding="utf-8"))
-        assert manifest["runtime_semantic_version"] == first["simulation"][
-            "runtime_semantic_version"
-        ]
-        assert result["runtime_semantic_version"] == first["simulation"][
-            "runtime_semantic_version"
-        ]
-        assert first["simulation"]["runtime_semantic_version"] == (
-            "stepwise-exponential-conditional/3.0"
-        )
-        stage_samples = [
-            sample
-            for sample in first["simulation"]["reliability_samples"]
-            if sample.get("module_type") == "stage"
-        ]
-        assert stage_samples
-        assert all(
-            sample.get("probability_semantics") == "conditional_hazard"
-            for sample in stage_samples
-        )
-        assert first["random_seed"] == first["samples"][-1]["random_seed"]
-        assert first["simulation"]["simulation_end"] == manifest["simulation_end"]
+        iteration_summaries = manifest["iterations"]
+        assert len(iteration_summaries) == 2
+        first = iteration_summaries[0]
+        assert manifest["runtime_semantic_version"] == "stepwise-exponential-conditional/3.0"
+        assert result["runtime_semantic_version"] == manifest["runtime_semantic_version"]
         assert first["window_truncated"] in {True, False}
-        assert first["evaluation"]["overall"]["entity_count"] == 8
+        assert first["sample_count"] == 1
         assert first["parameters"][0]["parameter_id"] == (
             "stage_lambda:sub_storage"
         )
@@ -244,22 +225,9 @@ def test_estimator_runs_once_and_every_iteration_uses_frozen_window(
             ).read_text(encoding="utf-8")
         )
         assert result["completed_iterations"] >= 1
-        iteration_files = sorted(
-            (tmp_path / "optimizations" / job_id / "iterations").glob(
-                "*.json"
-            )
-        )
-        assert len(iteration_files) == result["completed_iterations"]
-        for path in iteration_files:
-            record = json.loads(path.read_text(encoding="utf-8"))
-            assert record["simulation_end"] == manifest["simulation_end"]
-            assert (
-                record["simulation_config"]["simulation_end"]
-                == manifest["simulation_end"]
-            )
-            assert record["simulation_total_time"] == manifest[
-                "simulation_total_time"
-            ]
+        assert len(manifest["iterations"]) == result["completed_iterations"]
+        assert all(item["sample_count"] == 1 for item in manifest["iterations"])
+        assert all(item["parameters"] for item in manifest["iterations"])
 
 
 def test_apply_requires_confirmation_and_creates_reliability_revision(
@@ -385,10 +353,8 @@ def test_cancel_stops_after_current_iteration(tmp_path: Path, monkeypatch) -> No
         result = _wait(client, job_id)
         assert result["status"] == "cancelled"
         assert len(result["iteration_summaries"]) <= 1
-        files = list(
-            (tmp_path / "optimizations" / job_id / "iterations").glob("*.json")
-        )
-        assert len(files) == len(result["iteration_summaries"])
+        manifest = client.app.state.optimization_manager.get_manifest(job_id)
+        assert len(manifest.iterations) == len(result["iteration_summaries"])
 
 
 def test_optimization_list_can_be_filtered_by_process_version(

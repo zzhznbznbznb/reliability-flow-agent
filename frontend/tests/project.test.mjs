@@ -219,8 +219,14 @@ test("simulation panel simplifies time plan and optimization summary", () => {
   assert.doesNotMatch(simulationPanelSource, /循环区域/);
   assert.doesNotMatch(simulationPanelSource, /单次通过时间/);
   assert.doesNotMatch(simulationPanelSource, /<ExperimentHistory/);
-  assert.match(simulationPanelSource, /平均使用可用度/);
-  assert.match(simulationPanelSource, /平均战备完好率/);
+  assert.match(simulationPanelSource, /优化后使用可用度/);
+  assert.match(simulationPanelSource, /优化后战备完好率/);
+  assert.doesNotMatch(simulationPanelSource, /平均使用可用度/);
+  assert.doesNotMatch(simulationPanelSource, /平均战备完好率/);
+  assert.doesNotMatch(simulationPanelSource, /基于已完成 .*轮优化结果的平均值/);
+  assert.doesNotMatch(simulationPanelSource, /候选参数组的样本均值已达到目标/);
+  assert.doesNotMatch(simulationPanelSource, /战备完好率统计时刻/);
+  assert.doesNotMatch(simulationPanelSource, /每轮一次仿真 · 仿真单位/);
   assert.match(simulationPanelSource, /最优值/);
   assert.match(simulationPanelSource, /轮平均值/);
 });

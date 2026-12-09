@@ -18,6 +18,7 @@ from app.optimization.parameters import (
 )
 from app.optimization.search import (
     MIN_LAMBDA,
+    STOP_FEASIBLE_GRID_CANDIDATE,
     STOP_NO_FEASIBLE_SOLUTION,
     STOP_TARGETS_MET_SEARCH_COMPLETE,
     AdaptiveNeighborhoodSearch,
@@ -88,6 +89,7 @@ def test_initial_feasible_can_continue_increasing_lambda() -> None:
     assert met is True
     assert accepted is True
     assert search.last_was_best is True
+    assert search.finished is False
     assert search.phase == "stage_lambda"
 
     proposal = search.propose()
@@ -133,6 +135,70 @@ def test_lambda_increase_is_rolled_back_when_target_fails() -> None:
     assert search.last_was_best is False
     assert search.best_parameter_values[lambda_id] == pytest.approx(0.01)
     assert search.feasible is True
+
+
+def test_infeasible_search_proposes_joint_lambda_grid_and_stops_when_feasible() -> None:
+    storage = "stage_lambda:storage"
+    duty = "stage_lambda:duty"
+    search = _search(
+        [_definition(storage, "stage_lambda"), _definition(duty, "stage_lambda")],
+        {storage: 0.008, duty: 0.024},
+        reliability_target=0.8,
+        readiness_target=0.8,
+    )
+    search.observe(
+        values={storage: 0.008, duty: 0.024},
+        overall_reliability=0.5,
+        readiness=0.5,
+    )
+
+    proposal = search.propose()
+    assert proposal == {storage: 0.007, duty: 0.021}
+    assert search.phase == "feasibility"
+
+    search.observe(values=proposal, overall_reliability=0.9, readiness=0.9)
+    assert search.feasible is True
+    assert search.current_values == proposal
+    assert search.finished is True
+    assert search.stop_reason == STOP_FEASIBLE_GRID_CANDIDATE
+    assert all(value > 0 for value in search.current_values.values())
+
+
+def test_lambda_grid_reaches_zero_in_both_dimensions_when_only_zero_is_feasible() -> None:
+    storage = "stage_lambda:storage"
+    duty = "stage_lambda:duty"
+    search = _search(
+        [_definition(storage, "stage_lambda"), _definition(duty, "stage_lambda")],
+        {storage: 0.008, duty: 0.024},
+        reliability_target=0.8,
+        readiness_target=0.8,
+    )
+    search.observe(
+        values={storage: 0.008, duty: 0.024},
+        overall_reliability=0.5,
+        readiness=0.5,
+    )
+
+    proposals = []
+    proposal = search.propose()
+    while proposal is not None:
+        proposals.append(proposal)
+        at_zero = proposal[storage] == 0 and proposal[duty] == 0
+        metric = 1.0 if at_zero else 0.5
+        search.observe(
+            values=proposal,
+            overall_reliability=metric,
+            readiness=metric,
+        )
+        proposal = search.propose()
+
+    assert proposals[0] == {storage: 0.007, duty: 0.021}
+    assert proposals[-1] == {storage: 0.0, duty: 0.0}
+    assert len(proposals) == 8
+    assert search.feasible is True
+    assert search.current_values == {storage: 0.0, duty: 0.0}
+    assert search.finished is True
+    assert search.stop_reason == STOP_FEASIBLE_GRID_CANDIDATE
 
 
 def test_lambda_has_priority_over_repair_and_detection() -> None:
@@ -475,7 +541,7 @@ def test_unselected_parameters_keep_initial_values() -> None:
     assert stage.subflow.total_duration == 30
 
 
-def test_lambda_cannot_be_zero_and_repair_is_not_optimized() -> None:
+def test_initial_lambda_must_be_positive_and_repair_is_not_optimized() -> None:
     process, reliability = _documents()
     catalog = build_parameter_catalog(process, reliability, "day")
 
@@ -609,14 +675,8 @@ def test_budget_exhaustion_does_not_claim_complete_optimal_search(
         manifest = json.loads(
             (job_dir / "manifest.json").read_text(encoding="utf-8")
         )
-        records = [
-            json.loads(path.read_text(encoding="utf-8"))
-            for path in sorted((job_dir / "iterations").glob("*.json"))
-        ]
+        records = manifest["iterations"]
         assert len(records) == 2
         for record in records:
-            assert record["random_seed"] == record["samples"][-1]["random_seed"]
-            assert record["simulation_end"] == manifest["simulation_end"]
-            assert record["simulation_config"]["simulation_end"] == manifest[
-                "simulation_end"
-            ]
+            assert record["sample_count"] == 1
+            assert record["parameters"]

@@ -325,19 +325,6 @@ function formatParameter(value, type) {
   return type === "stage_lambda" ? formatFaultRate(value) : formatNumber(value, 6);
 }
 
-const OPTIMIZATION_STOP_REASON_LABELS = {
-  targets_met: "候选参数组的样本均值已达到目标",
-  targets_met_search_complete: "所有目标达成，且搜索已按精度完成",
-  search_budget_exhausted: "搜索预算耗尽，未声明全局最优",
-  no_improvement: "连续多轮没有改善",
-  no_feasible_solution: "未找到满足目标的参数组合",
-  user_cancelled: "用户取消",
-  target_achieved: "找到达标方案（旧记录）",
-  max_iterations: "达到搜索预算上限（旧记录）",
-  no_new_candidate: "没有新的候选组合（旧记录）",
-  service_restarted: "服务重启，任务中断",
-};
-
 const OPTIMIZATION_PHASE_LABELS = {
   feasibility: "寻找达标方案",
   stage_lambda: "优化故障率 λ",
@@ -355,14 +342,6 @@ const OPTIMIZATION_PRIORITY_LABELS = {
   repair_duration: "2 · 维修时间最大化",
   detection_rate: "3 · 检测率 Ft 最小化",
 };
-
-function optimizationStopReasonLabel(reason) {
-  return (
-    OPTIMIZATION_STOP_REASON_LABELS[reason] ||
-    reason ||
-    "未记录停止原因"
-  );
-}
 
 function OptimizationSummary({ job, iterations = [] }) {
   if (!job) return null;
@@ -448,7 +427,6 @@ function OptimizationSummary({ job, iterations = [] }) {
           </span>
         </div>
       </div>
-      {!legacyMetric && <p className="help">{`战备完好率统计时刻：${iterationRows.find((row) => row.end_availability_time != null)?.end_availability_time ?? "不可确定"} ${unitLabel(job.simulation_unit)}（${iterationRows[0]?.end_availability_basis === "simulation_end_snapshot" ? "仿真截止" : "贮存期＋值班期"}）；`}尚未检出的实际故障暂按完好计。</p>}
       <p className="agent-proposal-meta">
         实际仿真 {job.completed_iterations || 0} 轮
         {job.best_iteration ? ` · 最佳轮次第 ${job.best_iteration} 轮` : ""}
@@ -457,15 +435,6 @@ function OptimizationSummary({ job, iterations = [] }) {
               OPTIMIZATION_PHASE_LABELS[job.search_phase] || job.search_phase
             }`
           : ""}
-      </p>
-      <p className="agent-proposal-meta">
-        停止原因：{optimizationStopReasonLabel(job.stop_reason)}
-        {job.search_completed
-          ? "。搜索已按当前精度完成。"
-          : "。这不是全局最优声明。"}
-      </p>
-      <p className="agent-proposal-meta">
-        运行语义：{job.runtime_semantic_version || "旧记录未记录"}
       </p>
       {rows.length > 0 && (
         <div className="table-scroll">
@@ -530,9 +499,6 @@ function OptimizationIterationTable({ iterations, job, unit }) {
     <div className="result-section">
       <div className="section-heading">
         <h3>自动优化逐轮结果</h3>
-        <span className="section-note">
-          每轮一次仿真 · 仿真单位 {unit}
-        </span>
       </div>
       {rows.length === 0 ? (
         <p className="issues-empty">暂无自动优化逐轮结果。</p>
@@ -664,14 +630,12 @@ function ResultView({
       {showAverageCards && (
         <div className="metric-grid">
           <MetricCard
-            label="平均使用可用度"
+            label="优化后使用可用度"
             value={formatPercent(averageUsageAvailability, 4)}
-            note={`基于已完成 ${optimizationIterations.length} 轮优化结果的平均值`}
           />
           <MetricCard
-            label={legacyOptimizationMetric ? "历史平均完好度（时间口径）" : "平均战备完好率（仿真结束时）"}
+            label={legacyOptimizationMetric ? "优化后历史完好度（时间口径）" : "优化后战备完好率（仿真结束时）"}
             value={formatPercent(legacyOptimizationMetric ? averageMetric(optimizationIterations, "readiness") : averageBattleReadiness, 4)}
-            note={`基于已完成 ${optimizationIterations.length} 轮优化结果的平均值`}
           />
         </div>
       )}

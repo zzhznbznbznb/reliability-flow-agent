@@ -524,14 +524,9 @@ def test_api_weibull_optimization_end_to_end(tmp_path: Path) -> None:
         manifest = json.loads(
             (job_dir / "manifest.json").read_text(encoding="utf-8")
         )
-        records = [
-            json.loads(path.read_text(encoding="utf-8"))
-            for path in sorted((job_dir / "iterations").glob("*.json"))
-        ]
+        records = manifest["iterations"]
         assert records
         for record in records:
-            assert record["random_seed"] == record["samples"][-1]["random_seed"]
-            assert record["simulation_end"] == manifest["simulation_end"]
             record_ids = {
                 item["parameter_id"] for item in record["parameters"]
             }

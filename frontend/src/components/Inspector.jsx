@@ -986,15 +986,9 @@ export default function Inspector({
     title = "等待流程";
     subtitle = "选择节点或连接后在此编辑属性。";
   } else if (selectedNode) {
-    kicker = "NODE INSPECTOR";
+    kicker = "";
     title = selectedNode.name;
-    subtitle = `${TYPE_LABEL[selectedNode.type] || selectedNode.type} · ${
-      selectedNode.id
-    }${
-      selectedNodePath.length > 0
-        ? ` · ${selectedNodePath.join(" / ")}`
-        : ""
-    }`;
+    subtitle = "";
   } else if (editingEdge) {
     kicker = "EDGE INSPECTOR";
     title = "连接参数";
@@ -1005,9 +999,9 @@ export default function Inspector({
     <aside className="inspector">
       <div className="inspector-head">
         <div className="inspector-head-text">
-          <span className="eyebrow">{kicker}</span>
+          {kicker && <span className="eyebrow">{kicker}</span>}
           <h2>{title}</h2>
-          <p>{subtitle}</p>
+          {subtitle && <p>{subtitle}</p>}
         </div>
         {(editingNode || editingEdge) && (
           <button

@@ -65,9 +65,11 @@ STOP_NO_IMPROVEMENT = "no_improvement"
 STOP_NO_FEASIBLE_SOLUTION = "no_feasible_solution"
 STOP_USER_CANCELLED = "user_cancelled"
 
-MIN_LAMBDA = 1e-12
+MIN_LAMBDA = 0.0
 MIN_WEIBULL_PARAMETER = 1e-12
 MIN_PHASE_SCALE = 1e-4
+FEASIBILITY_LAMBDA_GRID_STEPS = 8
+STOP_FEASIBLE_GRID_CANDIDATE = "feasible_grid_candidate_found"
 PARAMETER_TOLERANCE = 1e-9
 INITIAL_PHASE_SCALES = {
     PHASE_LAMBDA: 0.5,
@@ -357,6 +359,8 @@ class AdaptiveNeighborhoodSearch:
         self.last_met = False
         self.last_accepted = False
         self.proposal_count = 0
+        self._feasibility_grid: list[dict[str, float]] | None = None
+        self._has_feasibility_lambda_grid = False
 
     @property
     def best_parameter_values(self) -> dict[str, float]:
@@ -432,7 +436,10 @@ class AdaptiveNeighborhoodSearch:
                 accepted = True
                 self.last_was_best = True
                 self._consecutive_no_improvement = 0
-                self._enter_first_optimization_phase()
+                if self._has_feasibility_lambda_grid:
+                    self._finish(STOP_FEASIBLE_GRID_CANDIDATE)
+                else:
+                    self._enter_first_optimization_phase()
             else:
                 previous = self._progress_score
                 if previous is None or score.key() < previous.key():
@@ -615,6 +622,60 @@ class AdaptiveNeighborhoodSearch:
         candidates: list[dict[str, float]] = []
         base = self.current_values
         if self.phase == PHASE_FEASIBILITY:
+            if self._feasibility_grid is None:
+                lambda_definitions = [
+                    item for item in self.definitions
+                    if item.parameter_type == PHASE_LAMBDA
+                ]
+                self._feasibility_grid = []
+                if lambda_definitions:
+                    self._has_feasibility_lambda_grid = True
+                    fractions = [
+                        1.0 - step / FEASIBILITY_LAMBDA_GRID_STEPS
+                        for step in range(1, FEASIBILITY_LAMBDA_GRID_STEPS + 1)
+                    ]
+                    import itertools
+
+                    fraction_vectors = list(
+                        itertools.product(
+                            fractions, repeat=len(lambda_definitions)
+                        )
+                    )
+                    diagonal = [
+                        (fraction,) * len(lambda_definitions)
+                        for fraction in fractions
+                    ]
+                    diagonal_set = set(diagonal)
+                    remaining = [
+                        vector
+                        for vector in fraction_vectors
+                        if vector not in diagonal_set
+                    ]
+                    remaining.sort(
+                        key=lambda vector: sum(
+                            self.initial_values[item.parameter_id] * fraction
+                            for item, fraction in zip(
+                                lambda_definitions, vector
+                            )
+                        ),
+                        reverse=True,
+                    )
+                    for fraction_vector in [*diagonal, *remaining]:
+                        candidate = dict(self.current_values)
+                        for definition, fraction in zip(
+                            lambda_definitions, fraction_vector
+                        ):
+                            current = float(
+                                self.initial_values[definition.parameter_id]
+                            )
+                            candidate[definition.parameter_id] = max(
+                                MIN_LAMBDA, current * fraction
+                            )
+                        self._feasibility_grid.append(candidate)
+            while self._feasibility_grid:
+                candidate = self._feasibility_grid.pop(0)
+                if _canonical(candidate) not in self.visited:
+                    return [candidate]
             for definition in self.definitions:
                 parameter_id = definition.parameter_id
                 current = float(base.get(parameter_id, 0.0))

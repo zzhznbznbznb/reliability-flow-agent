@@ -9,6 +9,7 @@ from app.optimization.parameters import (
     apply_parameters,
     build_parameter_catalog,
     resolve_selected_parameters,
+    validate_candidate,
 )
 from app.optimization.search import (
     AdaptiveNeighborhoodSearch,
@@ -109,6 +110,43 @@ def test_unselected_parameters_and_process_hash_are_unchanged_for_lambda() -> No
     assert test_config.detection_rate == 1.0
     stage_node = next(node for node in process.nodes if node.id == "sub_storage")
     assert stage_node.subflow.total_duration == 30
+
+
+def test_zero_lambda_values_are_valid_search_candidates() -> None:
+    from tests.test_time_semantics import _docs
+
+    process, reliability = _docs()
+    catalog = build_parameter_catalog(process, reliability, "day")
+    selected = resolve_selected_parameters(
+        [
+            OptimizationParameterValue(
+                parameter_id="stage_lambda:sub_storage",
+                initial_value=0.02,
+            ),
+            OptimizationParameterValue(
+                parameter_id="stage_lambda:sub_duty",
+                initial_value=0.03,
+            ),
+        ],
+        catalog,
+        simulation_unit="day",
+    )
+    zero_rate_candidates = [
+        item.model_copy(update={"value": 0.0}) for item in selected
+    ]
+
+    candidate_process, candidate_reliability, _ = apply_parameters(
+        process, reliability, zero_rate_candidates
+    )
+    validate_candidate(
+        candidate_process, candidate_reliability, simulation_unit="day"
+    )
+
+    assert all(
+        item.lambda_per_day == 0.0
+        for item in candidate_reliability.nodes
+        if item.module_type == "stage"
+    )
 
 
 def test_repair_duration_is_not_an_optimization_parameter() -> None:
