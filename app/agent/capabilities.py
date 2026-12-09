@@ -74,7 +74,7 @@ def runtime_contract() -> dict[str, Any]:
             "unsupported_condition_fields": UNSUPPORTED_CONDITION_FIELDS,
             "condition_notes": {
                 "node_visits": "Must include a concrete node id. Never use bare node_visits.",
-                "unavailable_time": "Cumulative repair downtime, not current simulation time.",
+                "unavailable_time": "Cumulative downtime from actual failure through repair, including time before detection.",
                 "test_detected": "Runtime detection result written by a configured test module.",
                 "last_test_detected": "Latest Runtime detection result.",
             },

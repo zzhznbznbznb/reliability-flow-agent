@@ -1605,9 +1605,7 @@ class SimulationRuntime:
             record.fault_clear_time = time
             record.open_at_end = False
             record.unavailable_time = (
-                max(0.0, time - record.detection_time)
-                if record.detection_time is not None
-                else 0.0
+                max(0.0, time - record.failure_time)
             )
             newly_cleared = True
             self._record(
@@ -1986,9 +1984,7 @@ class SimulationRuntime:
             record.fault_clear_time = time
             record.open_at_end = False
             record.unavailable_time = (
-                max(0.0, time - record.detection_time)
-                if record.detection_time is not None
-                else 0.0
+                max(0.0, time - record.failure_time)
             )
             entity.currently_failed = False
             entity.repair_pending = False
@@ -2466,13 +2462,9 @@ class SimulationRuntime:
                 interval_end = end
                 if record.repair_end_time is None:
                     record.repair_end_time = end
-            # Availability starts only after detection confirms the fault.
-            # Actual failures that are never detected remain in history but
-            # contribute no unavailable time.
-            if record.detection_time is None:
-                record.unavailable_time = 0.0
-                continue
-            interval_start = max(start, record.detection_time)
+            # Usage availability counts downtime from the actual failure,
+            # including any latent period before detection.
+            interval_start = max(start, record.failure_time)
             interval_end = min(end, max(interval_start, interval_end))
             record.unavailable_time = max(0.0, interval_end - interval_start)
             unavailable += record.unavailable_time
