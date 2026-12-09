@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+import pytest
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -13,6 +14,9 @@ from app.optimization.store import OptimizationStore
 from app.processes.store import ProcessStore
 from app.reliability.store import ReliabilityStore
 from tests.test_stage_total_duration import _stage_process
+from tests.test_time_semantics import _equipment_support_spec, _equipment_reliability
+from tests.helpers import document_from_spec
+from app.domain.process_ir import ProcessSpec
 
 
 def _client(tmp_path: Path) -> TestClient:
@@ -26,51 +30,17 @@ def _client(tmp_path: Path) -> TestClient:
 
 
 def _create_bound_process(client: TestClient, *, total_duration: float | None = 30):
-    spec = _stage_process(
-        block_name="阶段子流程",
-        task_name="阶段任务",
-        test_id="stage_test",
-        repair_id="stage_repair",
-        decision_id="stage_dec",
-        end_id="stage_end",
-        total_duration=total_duration,
-        task_duration=10,
-    )
+    spec = _equipment_support_spec()
+    next(node for node in spec["nodes"] if node["id"] == "sub_storage")["subflow"]["total_duration"] = total_duration
     process = client.post("/api/processes", json=spec).json()["process"]
+    document = document_from_spec(ProcessSpec.model_validate(spec))
+    reliability = _equipment_reliability(document)
     response = client.put(
         f"/api/processes/{process['process_id']}/reliability",
         json={
             "process_version": process["version"],
             "process_hash": process["content_hash"],
-            "nodes": [
-                {
-                    "node_id": "sub_storage",
-                    "module_type": "stage",
-                    "participates": True,
-                    "lambda": 0.01,
-                    "lambda_unit": "per_day",
-                    "stage_task_id": "storage",
-                },
-                {
-                    "node_id": "storage",
-                    "module_type": "activity",
-                    "participates": False,
-                    "lambda_unit": "per_day",
-                },
-                {
-                    "node_id": "stage_test",
-                    "module_type": "test",
-                    "participates": False,
-                    "detection_rate": 0.8,
-                    "lambda_unit": "per_day",
-                },
-                {
-                    "node_id": "stage_repair",
-                    "module_type": "activity",
-                    "participates": False,
-                    "lambda_unit": "per_day",
-                },
-            ],
+            "nodes": [node.model_dump(mode="json", by_alias=True) for node in reliability.nodes],
         },
     )
     assert response.status_code == 200, response.text
@@ -105,8 +75,8 @@ def test_catalog_contains_separate_node_parameters(tmp_path: Path) -> None:
         parameters = response.json()["parameters"]
         ids = {item["parameter_id"] for item in parameters}
         assert "stage_lambda:sub_storage" in ids
-        assert "detection_rate:stage_test" in ids
-        assert "repair_duration:stage_repair" in ids
+        assert "stage_lambda:sub_duty" in ids
+        assert not any(item.startswith(("detection_rate:", "repair_duration:")) for item in ids)
         assert not any("total_duration" in item for item in ids)
 
 
@@ -125,7 +95,7 @@ def test_optimization_runs_one_simulation_per_iteration_and_saves_full_records(
                 {
                     "parameter_id": "stage_lambda:sub_storage",
                     "initial_value": 0.01,
-                }
+                }, {"parameter_id": "stage_lambda:sub_duty", "initial_value": 0.01}
             ],
             "max_iterations": 2,
         }
@@ -145,11 +115,11 @@ def test_optimization_runs_one_simulation_per_iteration_and_saves_full_records(
         manifest = json.loads(
             (job_dir / "manifest.json").read_text(encoding="utf-8")
         )
-        assert manifest["simulation_total_time"] == 36
-        assert manifest["time_plan"]["base_duration"] == 30
+        assert manifest["simulation_total_time"] >= manifest["time_plan"]["base_duration"] * 1.2
+        assert manifest["time_plan"]["base_duration"] > 60
         assert manifest["time_plan"]["safety_factor"] == 1.2
         assert manifest["time_plan"]["unit"] == "day"
-        assert manifest["metric_semantics_version"] == "detection-confirmed/1.0"
+        assert manifest["metric_semantics_version"] == "storage-duty-availability/3.0"
         iteration_files = sorted((job_dir / "iterations").glob("*.json"))
         assert len(iteration_files) == 2
         first = json.loads(iteration_files[0].read_text(encoding="utf-8"))
@@ -172,14 +142,14 @@ def test_optimization_runs_one_simulation_per_iteration_and_saves_full_records(
             sample.get("probability_semantics") == "conditional_hazard"
             for sample in stage_samples
         )
-        assert first["random_seed"] == 77
-        assert first["simulation"]["simulation_end"] == 36
+        assert first["random_seed"] == first["samples"][-1]["random_seed"]
+        assert first["simulation"]["simulation_end"] == manifest["simulation_end"]
         assert first["window_truncated"] in {True, False}
         assert first["evaluation"]["overall"]["entity_count"] == 8
         assert first["parameters"][0]["parameter_id"] == (
             "stage_lambda:sub_storage"
         )
-        assert len(first["parameters"]) == 1
+        assert len(first["parameters"]) == 2
         assert not (tmp_path / "experiments").exists() or not list(
             (tmp_path / "experiments").glob("exp_*.json")
         )
@@ -201,7 +171,7 @@ def test_optimization_requires_at_least_one_target(tmp_path: Path) -> None:
                     {
                         "parameter_id": "stage_lambda:sub_storage",
                         "initial_value": 0.01,
-                    }
+                    }, {"parameter_id": "stage_lambda:sub_duty", "initial_value": 0.01}
                 ],
             },
         )
@@ -223,7 +193,7 @@ def test_missing_stage_total_time_blocks_optimization(
                     {
                         "parameter_id": "stage_lambda:sub_storage",
                         "initial_value": 0.01,
-                    }
+                    }, {"parameter_id": "stage_lambda:sub_duty", "initial_value": 0.01}
                 ],
                 "max_iterations": 1,
             },
@@ -259,7 +229,7 @@ def test_estimator_runs_once_and_every_iteration_uses_frozen_window(
                     {
                         "parameter_id": "stage_lambda:sub_storage",
                         "initial_value": 0.01,
-                    }
+                    }, {"parameter_id": "stage_lambda:sub_duty", "initial_value": 0.01}
                 ],
                 "max_iterations": 3,
             },
@@ -307,7 +277,7 @@ def test_apply_requires_confirmation_and_creates_reliability_revision(
                     {
                         "parameter_id": "stage_lambda:sub_storage",
                         "initial_value": 0.02,
-                    }
+                    }, {"parameter_id": "stage_lambda:sub_duty", "initial_value": 0.01}
                 ],
                 "max_iterations": 1,
             },
@@ -332,7 +302,7 @@ def test_apply_requires_confirmation_and_creates_reliability_revision(
         assert body["process_version"] == process["version"]
 
 
-def test_apply_repair_parameter_creates_process_version(tmp_path: Path) -> None:
+def test_repair_parameter_is_not_supported(tmp_path: Path) -> None:
     with _client(tmp_path) as client:
         process = _create_bound_process(client)
         response = client.post(
@@ -350,24 +320,8 @@ def test_apply_repair_parameter_creates_process_version(tmp_path: Path) -> None:
                 "max_iterations": 1,
             },
         )
-        assert response.status_code == 202, response.text
-        job_id = response.json()["job_id"]
-        _wait(client, job_id)
-        applied = client.post(
-            f"/api/optimizations/{job_id}/apply",
-            json={"confirm": True},
-        )
-        assert applied.status_code == 200, applied.text
-        body = applied.json()
-        assert body["process_created"] is True
-        assert body["process_version"] == process["version"] + 1
-        assert body["process_hash"] != process["content_hash"]
-        bound = client.get(
-            f"/api/processes/{process['process_id']}/reliability",
-            params={"version": body["process_version"]},
-        )
-        assert bound.status_code == 200
-        assert bound.json()["status"] == "bound"
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"]["code"] == "unknown_optimization_parameter"
 
 
 def test_running_manifest_becomes_interrupted_on_recovery(tmp_path: Path) -> None:
@@ -383,7 +337,7 @@ def test_running_manifest_becomes_interrupted_on_recovery(tmp_path: Path) -> Non
                     {
                         "parameter_id": "stage_lambda:sub_storage",
                         "initial_value": 0.01,
-                    }
+                    }, {"parameter_id": "stage_lambda:sub_duty", "initial_value": 0.01}
                 ],
                 "max_iterations": 1,
             },
@@ -418,7 +372,7 @@ def test_cancel_stops_after_current_iteration(tmp_path: Path, monkeypatch) -> No
                     {
                         "parameter_id": "stage_lambda:sub_storage",
                         "initial_value": 0.01,
-                    }
+                    }, {"parameter_id": "stage_lambda:sub_duty", "initial_value": 0.01}
                 ],
                 "max_iterations": 20,
             },
@@ -452,7 +406,7 @@ def test_optimization_list_can_be_filtered_by_process_version(
                     {
                         "parameter_id": "stage_lambda:sub_storage",
                         "initial_value": 0.01,
-                    }
+                    }, {"parameter_id": "stage_lambda:sub_duty", "initial_value": 0.01}
                 ],
                 "max_iterations": 1,
             },

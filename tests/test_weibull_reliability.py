@@ -274,7 +274,9 @@ def test_weibull_stage_is_not_a_lambda_optimization_parameter() -> None:
     ids = {item.parameter_id for item in catalog}
     assert "stage_lambda:sub_storage" not in ids
     assert "repair_duration:storage_repair" not in ids
-    assert "detection_rate:storage_test" in ids
+    assert "detection_rate:storage_test" not in ids
+    assert "stage_weibull_beta:sub_storage" in ids
+    assert "stage_weibull_eta:sub_storage" in ids
 
 
 def test_weibull_parameters_change_reliability_hash() -> None:

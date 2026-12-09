@@ -75,20 +75,22 @@ def test_catalog_keeps_nodes_separate_and_excludes_stage_total() -> None:
     catalog = build_parameter_catalog(process, reliability, "day")
     ids = [item.parameter_id for item in catalog]
     assert "stage_lambda:sub_storage" in ids
-    assert "detection_rate:stage_test" in ids
-    assert "repair_duration:stage_repair" in ids
+    assert "detection_rate:stage_test" not in ids
+    assert "repair_duration:stage_repair" not in ids
     assert not any("total_duration" in item for item in ids)
 
 
 def test_unselected_parameters_and_process_hash_are_unchanged_for_lambda() -> None:
-    process, reliability = _documents()
+    from tests.test_time_semantics import _docs
+    process, reliability = _docs()
     catalog = build_parameter_catalog(process, reliability, "day")
     selected = resolve_selected_parameters(
         [
             OptimizationParameterValue(
                 parameter_id="stage_lambda:sub_storage",
                 initial_value=0.02,
-            )
+            ),
+            OptimizationParameterValue(parameter_id="stage_lambda:sub_duty", initial_value=0.01),
         ],
         catalog,
         simulation_unit="day",
@@ -98,21 +100,22 @@ def test_unselected_parameters_and_process_hash_are_unchanged_for_lambda() -> No
     )
     assert changed is False
     assert candidate_process.content_hash == process.content_hash
-    assert candidate_reliability.nodes[0].lambda_per_day == 0.02
+    assert next(item for item in candidate_reliability.nodes if item.node_id == "sub_storage").lambda_per_day == 0.02
     test_config = next(
         item
         for item in candidate_reliability.nodes
-        if item.node_id == "stage_test"
+        if item.node_id == "storage_test"
     )
-    assert test_config.detection_rate == 0.8
+    assert test_config.detection_rate == 1.0
     stage_node = next(node for node in process.nodes if node.id == "sub_storage")
     assert stage_node.subflow.total_duration == 30
 
 
-def test_repair_duration_changes_process_hash_and_keeps_other_parameters() -> None:
+def test_repair_duration_is_not_an_optimization_parameter() -> None:
     process, reliability = _documents()
     catalog = build_parameter_catalog(process, reliability, "day")
-    selected = resolve_selected_parameters(
+    with pytest.raises(OptimizationParameterError) as exc:
+        resolve_selected_parameters(
         [
             OptimizationParameterValue(
                 parameter_id="repair_duration:stage_repair",
@@ -122,22 +125,7 @@ def test_repair_duration_changes_process_hash_and_keeps_other_parameters() -> No
         catalog,
         simulation_unit="day",
     )
-    candidate_process, candidate_reliability, changed = apply_parameters(
-        process, reliability, selected
-    )
-    assert changed is True
-    assert candidate_process.content_hash != process.content_hash
-    assert candidate_reliability.process_hash == candidate_process.content_hash
-    stage_node = next(
-        node for node in candidate_process.nodes if node.id == "sub_storage"
-    )
-    node = next(
-        node
-        for node in stage_node.subflow.nodes
-        if node.id == "stage_repair"
-    )
-    assert node.duration == 0.5
-    assert candidate_reliability.nodes[0].lambda_per_day == 0.01
+    assert exc.value.code == "unknown_optimization_parameter"
 
 
 def test_unknown_or_missing_parameter_is_rejected() -> None:
@@ -184,7 +172,8 @@ def test_target_score_uses_absolute_gaps_and_only_configured_targets() -> None:
 
 
 def test_search_does_not_repeat_initial_parameter_vector() -> None:
-    process, reliability = _documents()
+    from tests.test_time_semantics import _docs
+    process, reliability = _docs()
     catalog = build_parameter_catalog(process, reliability, "day")
     selected = resolve_selected_parameters(
         [
@@ -193,8 +182,8 @@ def test_search_does_not_repeat_initial_parameter_vector() -> None:
                 initial_value=0.01,
             ),
             OptimizationParameterValue(
-                parameter_id="detection_rate:stage_test",
-                initial_value=0.8,
+                parameter_id="stage_lambda:sub_duty",
+                initial_value=0.01,
             ),
         ],
         catalog,

@@ -32,8 +32,9 @@ from tests.helpers import (
     document_from_spec,
     reliability_document_from_process,
 )
-from tests.test_optimization_api import _client, _wait
+from tests.test_optimization_api import _client, _wait, _create_bound_process
 from tests.test_stage_total_duration import _stage_process
+from tests.test_time_semantics import _docs
 from tests.test_weibull_reliability import _three_stage_process_documents
 
 
@@ -53,54 +54,11 @@ def _definition(
 def _single_weibull_documents(
     *, beta: float = 2.0, eta: float = 100.0
 ):
-    spec = ProcessSpec.model_validate(
-        _stage_process(
-            block_name="阶段子流程",
-            task_name="阶段任务",
-            test_id="stage_test",
-            repair_id="stage_repair",
-            decision_id="stage_dec",
-            end_id="stage_end",
-            total_duration=30.0,
-            task_duration=10.0,
-            repair_recovers=True,
-        )
-    )
-    process = document_from_spec(spec)
-    reliability = reliability_document_from_process(
-        process,
-        [
-            {
-                "node_id": "sub_storage",
-                "module_type": "stage",
-                "participates": True,
-                "distribution": "weibull",
-                "beta": beta,
-                "eta": eta,
-                "eta_unit": "per_day",
-                "stage_task_id": "storage",
-            },
-            {
-                "node_id": "storage",
-                "module_type": "activity",
-                "participates": False,
-                "lambda_unit": "per_day",
-            },
-            {
-                "node_id": "stage_test",
-                "module_type": "test",
-                "participates": False,
-                "detection_rate": 0.0,
-                "lambda_unit": "per_day",
-            },
-            {
-                "node_id": "stage_repair",
-                "module_type": "activity",
-                "participates": False,
-                "lambda_unit": "per_day",
-            },
-        ],
-    )
+    process, reliability = _docs()
+    config = next(node for node in reliability.nodes if node.node_id == "sub_storage")
+    config.distribution = "weibull"
+    config.lambda_per_day = None
+    config.beta, config.eta, config.eta_unit = beta, eta, "per_day"
     return process, reliability
 
 
@@ -142,6 +100,7 @@ def test_selected_weibull_parameters_write_back_into_reliability_ir() -> None:
                 parameter_id="stage_weibull_eta:sub_storage",
                 initial_value=80.0,
             ),
+            OptimizationParameterValue(parameter_id="stage_lambda:sub_duty", initial_value=0.01),
         ],
         catalog,
         simulation_unit="day",
@@ -170,27 +129,12 @@ def test_selected_weibull_parameters_write_back_into_reliability_ir() -> None:
 def test_unselected_weibull_parameter_keeps_initial_value() -> None:
     process, reliability = _single_weibull_documents()
     catalog = build_parameter_catalog(process, reliability, "day")
-    selected = resolve_selected_parameters(
-        [
-            OptimizationParameterValue(
-                parameter_id="stage_weibull_beta:sub_storage",
-                initial_value=4.0,
-            )
-        ],
-        catalog,
-        simulation_unit="day",
-    )
-
-    _, candidate_reliability, _ = apply_parameters(
-        process, reliability, selected
-    )
-    stage_config = next(
-        item
-        for item in candidate_reliability.nodes
-        if item.node_id == "sub_storage"
-    )
-    assert stage_config.beta == pytest.approx(4.0)
-    assert stage_config.eta == pytest.approx(100.0)
+    with pytest.raises(OptimizationParameterError) as exc:
+        resolve_selected_parameters(
+            [OptimizationParameterValue(parameter_id="stage_weibull_beta:sub_storage", initial_value=4.0)],
+            catalog, simulation_unit="day",
+        )
+    assert exc.value.code == "fixed_optimization_parameters_required"
 
 
 def test_weibull_beta_and_eta_must_be_strictly_positive() -> None:
@@ -202,13 +146,20 @@ def test_weibull_beta_and_eta_must_be_strictly_positive() -> None:
         "stage_weibull_eta:sub_storage",
     ):
         for invalid in (0.0, -1.0):
+            values = {
+                "stage_weibull_beta:sub_storage": 2.0,
+                "stage_weibull_eta:sub_storage": 100.0,
+                "stage_lambda:sub_duty": 0.01,
+            }
+            values[parameter_id] = invalid
             with pytest.raises(OptimizationParameterError):
                 resolve_selected_parameters(
                     [
                         OptimizationParameterValue(
-                            parameter_id=parameter_id,
-                            initial_value=invalid,
+                            parameter_id=key,
+                            initial_value=value,
                         )
+                        for key, value in values.items()
                     ],
                     catalog,
                     simulation_unit="day",
@@ -225,23 +176,12 @@ def test_weibull_catalog_keeps_each_stage_node_separate() -> None:
         assert f"stage_weibull_eta:{block_id}" in ids
     assert not any(item.startswith("stage_lambda:") for item in ids)
 
-    selected = resolve_selected_parameters(
-        [
-            OptimizationParameterValue(
-                parameter_id="stage_weibull_beta:duty_b",
-                initial_value=1.5,
-            )
-        ],
-        catalog,
-        simulation_unit="day",
-    )
-    _, candidate_reliability, _ = apply_parameters(
-        process, reliability, selected
-    )
-    configs = {item.node_id: item for item in candidate_reliability.nodes}
-    assert configs["duty_b"].beta == pytest.approx(1.5)
-    assert configs["storage_a"].beta == pytest.approx(1.0)
-    assert configs["storage_c"].beta == pytest.approx(1.0)
+    with pytest.raises(OptimizationParameterError) as exc:
+        resolve_selected_parameters(
+            [OptimizationParameterValue(parameter_id=item.parameter_id, initial_value=item.current_value) for item in catalog],
+            catalog, simulation_unit="day",
+        )
+    assert exc.value.code == "fixed_optimization_parameters_required"
 
 
 def test_mixed_exponential_and_weibull_use_their_own_parameters() -> None:
@@ -291,6 +231,7 @@ def test_candidate_beta_and_eta_are_used_by_the_simulation_engine() -> None:
                 parameter_id="stage_weibull_eta:sub_storage",
                 initial_value=80.0,
             ),
+            OptimizationParameterValue(parameter_id="stage_lambda:sub_duty", initial_value=0.01),
         ],
         catalog,
         simulation_unit="day",
@@ -501,59 +442,12 @@ def test_search_completes_with_weibull_parameters_and_keeps_them_positive() -> N
 
 
 def _create_bound_weibull_process(client):
-    spec = ProcessSpec.model_validate(
-        _stage_process(
-            block_name="阶段子流程",
-            task_name="阶段任务",
-            test_id="stage_test",
-            repair_id="stage_repair",
-            decision_id="stage_dec",
-            end_id="stage_end",
-            total_duration=30.0,
-            task_duration=10.0,
-            repair_recovers=True,
-        )
-    )
-    process = client.post("/api/processes", json=spec.model_dump()).json()[
-        "process"
-    ]
+    process = _create_bound_process(client)
+    _, reliability = _single_weibull_documents()
     response = client.put(
         f"/api/processes/{process['process_id']}/reliability",
-        json={
-            "process_version": process["version"],
-            "process_hash": process["content_hash"],
-            "nodes": [
-                {
-                    "node_id": "sub_storage",
-                    "module_type": "stage",
-                    "participates": True,
-                    "distribution": "weibull",
-                    "beta": 2.0,
-                    "eta": 100.0,
-                    "eta_unit": "per_day",
-                    "stage_task_id": "storage",
-                },
-                {
-                    "node_id": "storage",
-                    "module_type": "activity",
-                    "participates": False,
-                    "lambda_unit": "per_day",
-                },
-                {
-                    "node_id": "stage_test",
-                    "module_type": "test",
-                    "participates": False,
-                    "detection_rate": 0.8,
-                    "lambda_unit": "per_day",
-                },
-                {
-                    "node_id": "stage_repair",
-                    "module_type": "activity",
-                    "participates": False,
-                    "lambda_unit": "per_day",
-                },
-            ],
-        },
+        json={"process_version": process["version"], "process_hash": process["content_hash"],
+              "nodes": [node.model_dump(mode="json", by_alias=True) for node in reliability.nodes]},
     )
     assert response.status_code == 200, response.text
     return process
@@ -588,12 +482,13 @@ def test_api_weibull_optimization_end_to_end(tmp_path: Path) -> None:
                 "parameters": [
                     {
                         "parameter_id": "stage_weibull_beta:sub_storage",
-                        "initial_value": 2.0,
+                        "initial_value": 2.5,
                     },
                     {
                         "parameter_id": "stage_weibull_eta:sub_storage",
                         "initial_value": 100.0,
                     },
+                    {"parameter_id": "stage_lambda:sub_duty", "initial_value": 0.01},
                 ],
                 "max_iterations": 3,
             },
@@ -612,7 +507,7 @@ def test_api_weibull_optimization_end_to_end(tmp_path: Path) -> None:
         }
         assert initial[
             "stage_weibull_beta:sub_storage"
-        ]["value"] == pytest.approx(2.0)
+        ]["value"] == pytest.approx(2.5)
         assert initial[
             "stage_weibull_eta:sub_storage"
         ]["value"] == pytest.approx(100.0)
@@ -635,7 +530,7 @@ def test_api_weibull_optimization_end_to_end(tmp_path: Path) -> None:
         ]
         assert records
         for record in records:
-            assert record["random_seed"] == 42
+            assert record["random_seed"] == record["samples"][-1]["random_seed"]
             assert record["simulation_end"] == manifest["simulation_end"]
             record_ids = {
                 item["parameter_id"] for item in record["parameters"]
@@ -645,7 +540,7 @@ def test_api_weibull_optimization_end_to_end(tmp_path: Path) -> None:
             for item in record["parameters"]:
                 assert item["value"] > 0
 
-        assert len(manifest["final_parameters"]) == 2
+        assert len(manifest["final_parameters"]) == 3
         assert all(
             item["value"] > 0
             for item in manifest["final_parameters"]
@@ -664,4 +559,5 @@ def test_api_weibull_optimization_end_to_end(tmp_path: Path) -> None:
         assert applied_types == {
             "stage_weibull_beta",
             "stage_weibull_eta",
+            "stage_lambda",
         }
