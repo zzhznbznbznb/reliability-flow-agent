@@ -572,18 +572,7 @@ function OptimizationIterationTable({ iterations, job, unit }) {
 
 function TimePlanSummary({ job, unit }) {
   const plan = job?.time_plan;
-  if (!plan) {
-    return (
-      <div className="result-section">
-        <div className="section-heading">
-          <h3>自动仿真时间估算</h3>
-        </div>
-        <p className="issues-empty">
-          启动自动优化后，后端会根据当前流程结构自动估算并冻结仿真时间窗口。
-        </p>
-      </div>
-    );
-  }
+  if (!plan) return null;
   const planUnit = plan.unit || unit || "day";
   const estimatedDuration =
     plan.estimated_duration ??
@@ -601,7 +590,6 @@ function TimePlanSummary({ job, unit }) {
   return (
     <div className="result-section">
       <div className="section-heading">
-        <h3>自动仿真时间估算</h3>
         <span className={`pill ${statusTone}`}>{statusLabel}</span>
       </div>
       <div className="metric-grid">
@@ -903,17 +891,14 @@ export default function SimulationPanel({
         <div>
           <span className="eyebrow">SIMULATION + EVALUATION</span>
           <h2>仿真运行与结果</h2>
-          <p>
-            真实 Runtime 执行后自动调用现有 Evaluation，并展示量化评价结果。
-          </p>
         </div>
         <div className="simulation-head-actions">
-          <span className={`pill simulation-phase ${phase}`}>
-            {PHASE_LABELS[phase] || phase}
-          </span>
           <button type="button" className="button compact" onClick={onClose}>
             收起
           </button>
+          <span className={`pill simulation-phase ${phase}`}>
+            {PHASE_LABELS[phase] || phase}
+          </span>
         </div>
       </div>
 
@@ -978,11 +963,7 @@ export default function SimulationPanel({
               {targetText(project?.readiness_target)}
             </span>
           </div>
-          <p className="help">
-            系统优化贮存和值班两个阶段的故障分布参数：指数分布优化 λ，Weibull 分布优化 β 和 η；检测率和维修时间不参与优化。
-            贮存和值班子流程总时长固定，目标请在项目参数区设置。
-          </p>
-          {optimizationError && (
+          {optimizationError && !optimizationError.startsWith("当前 Process IR 版本没有绑定的 Reliability IR") && (
             <div className="form-error simulation-error">
               {optimizationError}
             </div>
@@ -1034,11 +1015,13 @@ export default function SimulationPanel({
           <TimePlanSummary job={optimizationJob} unit={unit} />
         </div>
 
-        <p className={`help simulation-hint ${canOptimize ? "" : "warn-text"}`}>
-          {canOptimize
-            ? "点击“运行仿真”将按候选参数组执行 N 次独立仿真，达到目标均值后自动停止。"
-            : "请配置贮存和值班两个阶段的故障分布参数、设置至少一个目标，并填写有效的每组参数仿真次数 N。"}
-        </p>
+        {(optimizationActive || optimizationBusy || optimizationLoading) && (
+          <p className="help simulation-hint">
+            {optimizationLoading
+              ? "正在加载自动优化状态…"
+              : "自动优化正在运行，请查看上方进度；完成后可应用最佳参数。"}
+          </p>
+        )}
         {!parametersReady && reliabilityReadiness?.issues?.length > 0 && (
           <ul className="readiness-issues">
             {reliabilityReadiness.issues.map((issue, index) => (
@@ -1055,9 +1038,7 @@ export default function SimulationPanel({
       </div>
 
       {!result && optimizationIterations.length === 0 && !optimizationJob ? (
-        <div className="simulation-empty">
-          <p>运行后，这里会显示两项核心指标和详细数据表格区域。</p>
-        </div>
+        null
       ) : (
         <ResultView
           result={result}
