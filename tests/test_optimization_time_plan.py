@@ -398,7 +398,7 @@ def test_simulation_unit_is_preserved_without_conversion() -> None:
     assert plan.total_duration == 4
 
 
-def test_test_time_has_priority_over_task_duration() -> None:
+def test_test_nodes_ignore_legacy_duration_and_test_time() -> None:
     process = _process(
         nodes=[
             {"id": "start", "type": "start", "name": "开始"},
@@ -423,9 +423,8 @@ def test_test_time_has_priority_over_task_duration() -> None:
             }
         ],
     )
-    plan = build_time_plan(process, reliability)
-    assert plan.base_duration == 2
-    assert plan.contributions[0].source == "test.test_time"
+    with pytest.raises(TimePlanError):
+        build_time_plan(process, reliability)
 
 
 def test_zero_duration_cycle_is_warned_and_zero_base_is_rejected() -> None:

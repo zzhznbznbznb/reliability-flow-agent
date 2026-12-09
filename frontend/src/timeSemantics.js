@@ -17,7 +17,7 @@ export function moduleType(config) {
 }
 
 export function isTestNodeName(name) {
-  const text = String(name || "").replace(/[（(][^）)]*[）)]/g, "").trim();
+  const text = String(name || "").replace(/[（(][^）)]*[）)]/g, "").replace(/测试场|检测场/g, "").trim();
   return ["测试", "检测", "检验", "检查", "试验", "巡检", "自检", "复检", "点检"].some((term) => text.includes(term));
 }
 

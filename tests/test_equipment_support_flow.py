@@ -200,7 +200,7 @@ def test_duty_pass_reenters_full_five_day_duty() -> None:
         and event.node_id == "n_duty_inspect"
     ]
     assert len(duty_entries) == 2
-    assert duty_entries[1].time - duty_entries[0].time == 6.0
+    assert duty_entries[1].time - duty_entries[0].time == 5.0
     assert [event.data["outcome_id"] for event in duty_outcomes] == [
         "pass",
         "fail",

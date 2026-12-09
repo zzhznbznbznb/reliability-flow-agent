@@ -48,6 +48,7 @@ def is_test_name(name: str) -> bool:
     """Match the established test-node naming heuristic."""
 
     text = re.sub(r"[（(][^）)]*[）)]", "", name or "").strip()
+    text = text.replace("测试场", "").replace("检测场", "")
     return any(term in text for term in ("测试", "检测", "检验", "检查", "试验", "巡检", "自检", "复检", "点检"))
 
 

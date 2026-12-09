@@ -94,14 +94,6 @@ class AgentTask:
     current_text: str = ""
     context: dict[str, Any] | None = None
 
-
-@dataclass(frozen=True)
-class AgentAttachment:
-    attachment_id: str
-    filename: str
-    content: str
-    created_at: datetime = field(default_factory=_utc_now)
-
     def summary(self) -> dict[str, Any]:
         return {
             "task_id": self.task_id,
@@ -115,6 +107,14 @@ class AgentAttachment:
             "requires_requirement_analysis": self.requires_requirement_analysis,
             "has_reliability_ir": self.reliability_ir is not None,
         }
+
+
+@dataclass(frozen=True)
+class AgentAttachment:
+    attachment_id: str
+    filename: str
+    content: str
+    created_at: datetime = field(default_factory=_utc_now)
 
 
 def _message_text(message: Any) -> str:
