@@ -16,6 +16,7 @@ import Inspector from "./components/Inspector";
 import SimulationPanel from "./components/SimulationPanel";
 import SimulationReplay from "./components/SimulationReplay";
 import ProjectPanel from "./components/ProjectPanel";
+import civilianExample from "./examples/civilian-equipment.json";
 import {
   buildReliabilityNodes,
   reliabilityNodeFor,
@@ -57,7 +58,7 @@ const INITIAL_MESSAGES = [
   },
   {
     role: "assistant",
-    text: "例如：创建一个装备保障流程，包含任务准备、执行任务、任务结束，依次执行。",
+    text: "例如：创建一个民用设备保障流程，包含任务准备、执行任务、任务结束，依次执行。",
   },
 ];
 
@@ -804,6 +805,26 @@ export default function App() {
     simulationRunning,
     viewingVersion,
   ]);
+
+  const handleLoadCivilianExample = useCallback(() => {
+    if (agentBusy || simulationRunning || optimizationBusy) {
+      showToast("当前有运行中的任务，请先等待完成或取消后再加载示例。");
+      return;
+    }
+    if ((dirty || reliabilityDraftDirty) && !window.confirm("当前流程有未保存修改。加载示例会替换当前草稿，是否继续？")) return;
+    createNewProcess(civilianExample.process.name);
+    const draft = nested.buildFixedLayout(normalizeSpec(clone(civilianExample.process)));
+    const nodes = clone(civilianExample.reliability_nodes);
+    suppressReliabilityReloadRef.current = { processId: null, version: null };
+    reliabilityDraftRef.current = nodes;
+    setReliabilityDraft(nodes);
+    setReliabilityDraftDirty(true);
+    setProject(clone(civilianExample.project));
+    setSpec(draft);
+    setExpandedBlocks(expandedMapFor(draft));
+    setMessages([...INITIAL_MESSAGES, { role: "assistant", text: "已加载民用设备示例。所有参数均为虚构演示值，请先保存新版本后运行仿真。" }]);
+    showToast("已加载民用设备示例，请保存新版本后运行。");
+  }, [agentBusy, simulationRunning, optimizationBusy, dirty, reliabilityDraftDirty, createNewProcess, showToast]);
 
   const openProcess = useCallback(
     async (id, version = null) => {
@@ -1689,7 +1710,7 @@ export default function App() {
 
     const entityCount = Number(project.missile_count);
     if (!Number.isInteger(entityCount) || entityCount < 1) {
-      fail("导弹总数量必须是大于等于 1 的整数。");
+      fail("设备总数量必须是大于等于 1 的整数。");
       return;
     }
     const samplesPerCandidate = Number(simulationForm.samples_per_candidate);
@@ -2991,6 +3012,7 @@ export default function App() {
             onVersionChange={loadVersion}
             onOpenProcess={openProcess}
             onNewProcess={handleNewProcess}
+            onLoadCivilianExample={handleLoadCivilianExample}
             onReload={() => processId && openProcess(processId)}
             onOpenSimulation={() => setSimulationOpen((current) => !current)}
             simulationOpen={simulationOpen}

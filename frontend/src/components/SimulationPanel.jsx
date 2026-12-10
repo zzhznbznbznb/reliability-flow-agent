@@ -832,7 +832,7 @@ export default function SimulationPanel({
 
   const readinessHint = !projectReady
     ? projectValidation?.message ||
-      "请先补全项目名称、描述、目标值、仿真单位和导弹总数量。"
+      "请先补全项目名称、描述、目标值、仿真单位和设备总数量。"
     : validationState !== "valid"
       ? "流程结构校验未通过，请先修正底部校验问题。"
         : !parametersReady

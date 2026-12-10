@@ -15,7 +15,7 @@ export const PROJECT_FIELDS = [
     label: "项目名称",
     kind: "text",
     required: true,
-    placeholder: "例如：某型导弹贮存值班保障项目",
+    placeholder: "例如：民用设备贮存和值班项目",
   },
   {
     key: "description",
@@ -52,7 +52,7 @@ export const PROJECT_FIELDS = [
   },
   {
     key: "missile_count",
-    label: "导弹总数量",
+    label: "设备总数量",
     kind: "number",
     required: true,
     min: 1,
@@ -152,8 +152,8 @@ export function validateProject(project) {
     !Number.isInteger(missileCount) ||
     missileCount < 1
   ) {
-    fieldErrors.missile_count = "导弹总数量必须是大于等于 1 的正整数";
-    missing.push("导弹总数量");
+    fieldErrors.missile_count = "设备总数量必须是大于等于 1 的正整数";
+    missing.push("设备总数量");
   }
 
   const valid = Object.keys(fieldErrors).length === 0;

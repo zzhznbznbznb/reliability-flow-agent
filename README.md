@@ -107,12 +107,13 @@ npm test
 
 ## 示例流程
 
+- 网页中的“加载民用设备示例”会创建独立草稿，包含虚构的贮存、运输、安装和值班流程以及示例参数；点击“保存新版本”后可运行仿真和自动优化。示例参数仅用于演示。案例源文件为 `frontend/src/examples/civilian-equipment.json`。
 - `examples/equipment_support_reliability_flow.json`（阶段 λ + 测试 Ft + 持续值班）
 - `examples/equipment_support_flow.json`
 - `examples/manufacturing_flow.json`
 - `examples/reliability_maintenance_flow.json`
 
-示例只包含 Process IR，不包含 λ 或可靠性参与标记。可通过前端“导入 JSON”加载。
+上述 `examples/` 流程文件可通过前端“导入 JSON”加载；民用设备内置示例通过页面按钮加载。
 
 ## API
 
