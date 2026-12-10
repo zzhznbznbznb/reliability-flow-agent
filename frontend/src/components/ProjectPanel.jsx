@@ -27,7 +27,6 @@ export default function ProjectPanel({
   onVersionChange,
   onOpenProcess,
   onNewProcess,
-  onLoadCivilianExample,
   onReload,
   onOpenSimulation,
   simulationOpen,
@@ -106,9 +105,6 @@ export default function ProjectPanel({
             disabled={busy}
           >
             新建流程图
-          </button>
-          <button type="button" className="button compact" onClick={onLoadCivilianExample} disabled={busy}>
-            加载民用设备示例
           </button>
           <button
             type="button"

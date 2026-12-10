@@ -16,7 +16,6 @@ import Inspector from "./components/Inspector";
 import SimulationPanel from "./components/SimulationPanel";
 import SimulationReplay from "./components/SimulationReplay";
 import ProjectPanel from "./components/ProjectPanel";
-import civilianExample from "./examples/civilian-equipment.json";
 import {
   buildReliabilityNodes,
   reliabilityNodeFor,
@@ -805,26 +804,6 @@ export default function App() {
     simulationRunning,
     viewingVersion,
   ]);
-
-  const handleLoadCivilianExample = useCallback(() => {
-    if (agentBusy || simulationRunning || optimizationBusy) {
-      showToast("当前有运行中的任务，请先等待完成或取消后再加载示例。");
-      return;
-    }
-    if ((dirty || reliabilityDraftDirty) && !window.confirm("当前流程有未保存修改。加载示例会替换当前草稿，是否继续？")) return;
-    createNewProcess(civilianExample.process.name);
-    const draft = nested.buildFixedLayout(normalizeSpec(clone(civilianExample.process)));
-    const nodes = clone(civilianExample.reliability_nodes);
-    suppressReliabilityReloadRef.current = { processId: null, version: null };
-    reliabilityDraftRef.current = nodes;
-    setReliabilityDraft(nodes);
-    setReliabilityDraftDirty(true);
-    setProject(clone(civilianExample.project));
-    setSpec(draft);
-    setExpandedBlocks(expandedMapFor(draft));
-    setMessages([...INITIAL_MESSAGES, { role: "assistant", text: "已加载民用设备示例。所有参数均为虚构演示值，请先保存新版本后运行仿真。" }]);
-    showToast("已加载民用设备示例，请保存新版本后运行。");
-  }, [agentBusy, simulationRunning, optimizationBusy, dirty, reliabilityDraftDirty, createNewProcess, showToast]);
 
   const openProcess = useCallback(
     async (id, version = null) => {
@@ -3012,7 +2991,6 @@ export default function App() {
             onVersionChange={loadVersion}
             onOpenProcess={openProcess}
             onNewProcess={handleNewProcess}
-            onLoadCivilianExample={handleLoadCivilianExample}
             onReload={() => processId && openProcess(processId)}
             onOpenSimulation={() => setSimulationOpen((current) => !current)}
             simulationOpen={simulationOpen}

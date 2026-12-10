@@ -28,7 +28,7 @@ def test_example_flows_are_valid(filename: str) -> None:
 
 
 def test_civilian_example_can_be_saved_simulated_and_optimized(tmp_path: Path) -> None:
-    path = EXAMPLES.parent / "frontend/src/examples/civilian-equipment.json"
+    path = EXAMPLES / "civilian-equipment.json"
     example = json.loads(path.read_text(encoding="utf-8"))
     assert not any(term in json.dumps(example, ensure_ascii=False) for term in ("导弹", "舰", "武器", "军用"))
     with _client(tmp_path) as client:
