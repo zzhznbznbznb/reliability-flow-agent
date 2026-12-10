@@ -1,0 +1,492 @@
+{
+  "process": {
+    "schema_version": "process-ir/1.1",
+    "name": "民用设备保障示例",
+    "description": "虚构的民用设备贮存、运输、安装和值班示例，参数仅用于演示。",
+    "status_catalog": [],
+    "start_node_id": "start",
+    "end_node_ids": [
+      "end"
+    ],
+    "nodes": [
+      {
+        "id": "start",
+        "type": "start",
+        "name": "开始"
+      },
+      {
+        "id": "sub_storage",
+        "type": "subprocess",
+        "name": "贮存阶段",
+        "subflow": {
+          "start_node_id": "s_start",
+          "end_node_ids": [
+            "s_end"
+          ],
+          "total_duration": 30,
+          "nodes": [
+            {
+              "id": "s_start",
+              "type": "start",
+              "name": "贮存开始"
+            },
+            {
+              "id": "storage",
+              "type": "task",
+              "name": "贮存",
+              "duration": 10
+            },
+            {
+              "id": "storage_test",
+              "type": "task",
+              "name": "贮存阶段测试"
+            },
+            {
+              "id": "storage_dec",
+              "type": "decision",
+              "name": "是否故障（贮存）"
+            },
+            {
+              "id": "storage_repair",
+              "type": "task",
+              "name": "维修（贮存）",
+              "duration": 1
+            },
+            {
+              "id": "s_end",
+              "type": "end",
+              "name": "贮存结束"
+            }
+          ],
+          "edges": [
+            {
+              "id": "s_start_storage",
+              "from": "s_start",
+              "to": "storage",
+              "kind": "normal"
+            },
+            {
+              "id": "s_storage_test",
+              "from": "storage",
+              "to": "storage_test",
+              "kind": "normal"
+            },
+            {
+              "id": "s_test_dec",
+              "from": "storage_test",
+              "to": "storage_dec",
+              "kind": "normal"
+            },
+            {
+              "id": "s_dec_repair",
+              "from": "storage_dec",
+              "to": "storage_repair",
+              "kind": "conditional",
+              "condition": {
+                "op": "eq",
+                "field": "test_detected",
+                "value": true
+              }
+            },
+            {
+              "id": "s_repair_storage",
+              "from": "storage_repair",
+              "to": "storage",
+              "kind": "normal"
+            },
+            {
+              "id": "s_dec_end",
+              "from": "storage_dec",
+              "to": "s_end",
+              "kind": "default"
+            }
+          ]
+        }
+      },
+      {
+        "id": "transport",
+        "type": "task",
+        "name": "运输"
+      },
+      {
+        "id": "transport_test",
+        "type": "task",
+        "name": "运输测试"
+      },
+      {
+        "id": "transport_dec",
+        "type": "decision",
+        "name": "是否故障（运输测试）"
+      },
+      {
+        "id": "transport_repair",
+        "type": "task",
+        "name": "维修（运输）",
+        "duration": 1
+      },
+      {
+        "id": "transport_2",
+        "type": "task",
+        "name": "继续完成运输"
+      },
+      {
+        "id": "onboard",
+        "type": "task",
+        "name": "现场安装"
+      },
+      {
+        "id": "onboard_test",
+        "type": "task",
+        "name": "安装后测试"
+      },
+      {
+        "id": "onboard_dec",
+        "type": "decision",
+        "name": "是否故障（安装后测试）"
+      },
+      {
+        "id": "offboard",
+        "type": "task",
+        "name": "拆卸"
+      },
+      {
+        "id": "onboard_repair",
+        "type": "task",
+        "name": "维修（安装后测试）",
+        "duration": 1
+      },
+      {
+        "id": "sub_duty",
+        "type": "subprocess",
+        "name": "值班阶段",
+        "subflow": {
+          "start_node_id": "d_start",
+          "end_node_ids": [
+            "d_end"
+          ],
+          "total_duration": 30,
+          "nodes": [
+            {
+              "id": "d_start",
+              "type": "start",
+              "name": "值班开始"
+            },
+            {
+              "id": "duty",
+              "type": "task",
+              "name": "值班",
+              "duration": 10
+            },
+            {
+              "id": "duty_test",
+              "type": "task",
+              "name": "值班阶段测试"
+            },
+            {
+              "id": "duty_dec",
+              "type": "decision",
+              "name": "是否故障（值班）"
+            },
+            {
+              "id": "duty_repair",
+              "type": "task",
+              "name": "维修（值班）",
+              "duration": 1
+            },
+            {
+              "id": "d_end",
+              "type": "end",
+              "name": "值班结束"
+            }
+          ],
+          "edges": [
+            {
+              "id": "d_start_duty",
+              "from": "d_start",
+              "to": "duty",
+              "kind": "normal"
+            },
+            {
+              "id": "d_duty_test",
+              "from": "duty",
+              "to": "duty_test",
+              "kind": "normal"
+            },
+            {
+              "id": "d_test_dec",
+              "from": "duty_test",
+              "to": "duty_dec",
+              "kind": "normal"
+            },
+            {
+              "id": "d_dec_repair",
+              "from": "duty_dec",
+              "to": "duty_repair",
+              "kind": "conditional",
+              "condition": {
+                "op": "eq",
+                "field": "test_detected",
+                "value": true
+              }
+            },
+            {
+              "id": "d_repair_duty",
+              "from": "duty_repair",
+              "to": "duty",
+              "kind": "normal"
+            },
+            {
+              "id": "d_dec_end",
+              "from": "duty_dec",
+              "to": "d_end",
+              "kind": "default"
+            }
+          ]
+        }
+      },
+      {
+        "id": "end",
+        "type": "end",
+        "name": "结束"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_start_storage",
+        "from": "start",
+        "to": "sub_storage",
+        "kind": "normal"
+      },
+      {
+        "id": "e_storage_transport",
+        "from": "sub_storage",
+        "to": "transport",
+        "kind": "normal",
+        "subflow_exit": "s_end"
+      },
+      {
+        "id": "e_transport_test",
+        "from": "transport",
+        "to": "transport_test",
+        "kind": "normal"
+      },
+      {
+        "id": "e_transport_test_dec",
+        "from": "transport_test",
+        "to": "transport_dec",
+        "kind": "normal"
+      },
+      {
+        "id": "e_transport_dec_repair",
+        "from": "transport_dec",
+        "to": "transport_repair",
+        "kind": "conditional",
+        "condition": {
+          "op": "eq",
+          "field": "test_detected",
+          "value": true
+        }
+      },
+      {
+        "id": "e_transport_repair_test",
+        "from": "transport_repair",
+        "to": "transport_test",
+        "kind": "normal"
+      },
+      {
+        "id": "e_transport_dec_continue",
+        "from": "transport_dec",
+        "to": "transport_2",
+        "kind": "default"
+      },
+      {
+        "id": "e_transport_2_onboard",
+        "from": "transport_2",
+        "to": "onboard",
+        "kind": "normal"
+      },
+      {
+        "id": "e_onboard_test",
+        "from": "onboard",
+        "to": "onboard_test",
+        "kind": "normal"
+      },
+      {
+        "id": "e_onboard_test_dec",
+        "from": "onboard_test",
+        "to": "onboard_dec",
+        "kind": "normal"
+      },
+      {
+        "id": "e_onboard_dec_offboard",
+        "from": "onboard_dec",
+        "to": "offboard",
+        "kind": "conditional",
+        "condition": {
+          "op": "eq",
+          "field": "test_detected",
+          "value": true
+        }
+      },
+      {
+        "id": "e_offboard_repair",
+        "from": "offboard",
+        "to": "onboard_repair",
+        "kind": "normal"
+      },
+      {
+        "id": "e_onboard_repair_test",
+        "from": "onboard_repair",
+        "to": "onboard_test",
+        "kind": "normal"
+      },
+      {
+        "id": "e_onboard_dec_duty",
+        "from": "onboard_dec",
+        "to": "sub_duty",
+        "kind": "default"
+      },
+      {
+        "id": "e_duty_end",
+        "from": "sub_duty",
+        "to": "end",
+        "kind": "normal",
+        "subflow_exit": "d_end"
+      }
+    ],
+    "guards": {
+      "max_node_visits": 10000
+    }
+  },
+  "reliability_nodes": [
+    {
+      "node_id": "storage",
+      "module_type": "activity",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day"
+    },
+    {
+      "node_id": "storage_test",
+      "module_type": "test",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day",
+      "detection_rate": 1.0
+    },
+    {
+      "node_id": "storage_repair",
+      "module_type": "activity",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day"
+    },
+    {
+      "node_id": "transport",
+      "module_type": "activity",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day"
+    },
+    {
+      "node_id": "transport_test",
+      "module_type": "test",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day",
+      "detection_rate": 1.0
+    },
+    {
+      "node_id": "transport_repair",
+      "module_type": "activity",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day"
+    },
+    {
+      "node_id": "transport_2",
+      "module_type": "activity",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day"
+    },
+    {
+      "node_id": "onboard",
+      "module_type": "activity",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day"
+    },
+    {
+      "node_id": "onboard_test",
+      "module_type": "test",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day",
+      "detection_rate": 1.0
+    },
+    {
+      "node_id": "offboard",
+      "module_type": "activity",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day"
+    },
+    {
+      "node_id": "onboard_repair",
+      "module_type": "activity",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day"
+    },
+    {
+      "node_id": "duty",
+      "module_type": "activity",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day"
+    },
+    {
+      "node_id": "duty_test",
+      "module_type": "test",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day",
+      "detection_rate": 1.0
+    },
+    {
+      "node_id": "duty_repair",
+      "module_type": "activity",
+      "participates": false,
+      "distribution": "exponential",
+      "lambda_unit": "per_day"
+    },
+    {
+      "node_id": "sub_storage",
+      "module_type": "stage",
+      "participates": true,
+      "distribution": "exponential",
+      "lambda": 0.001,
+      "lambda_unit": "per_day",
+      "stage_task_id": "storage"
+    },
+    {
+      "node_id": "sub_duty",
+      "module_type": "stage",
+      "participates": true,
+      "distribution": "exponential",
+      "lambda": 0.001,
+      "lambda_unit": "per_day",
+      "stage_task_id": "duty"
+    }
+  ],
+  "project": {
+    "name": "民用设备保障示例",
+    "description": "虚构的设备保障流程，参数仅用于演示。",
+    "reliability_target": "0.9",
+    "readiness_target": "0.9",
+    "simulation_unit": "day",
+    "simulation_total_time": "100",
+    "missile_count": "10"
+  }
+}

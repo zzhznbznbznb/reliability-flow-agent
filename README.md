@@ -107,12 +107,13 @@ npm test
 
 ## 示例流程
 
+- `examples/civilian-equipment.json`：虚构的民用设备示例，包含流程、可靠性配置和项目参数；所有参数仅供演示。文件的 `process` 字段是可导入的流程结构，`reliability_nodes` 和 `project` 字段记录配套示例参数。
 - `examples/equipment_support_reliability_flow.json`（阶段 λ + 测试 Ft + 持续值班）
 - `examples/equipment_support_flow.json`
 - `examples/manufacturing_flow.json`
 - `examples/reliability_maintenance_flow.json`
 
-示例只包含 Process IR，不包含 λ 或可靠性参与标记。可通过前端“导入 JSON”加载。
+上述其他 `examples/` 流程文件可通过前端“导入 JSON”加载；民用示例需先提取其 `process` 字段再导入。
 
 ## API
 

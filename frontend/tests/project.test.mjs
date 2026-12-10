@@ -26,7 +26,7 @@ test("empty project reports every missing field", () => {
     "项目名称",
     "项目描述",
     "目标值（使用可用度或战备完好率至少一个）",
-    "导弹总数量",
+    "设备总数量",
   ]);
 });
 
@@ -130,10 +130,10 @@ test("agent template fills the structured equipment-support requirement", () => 
   assert.match(agentPanelSource, /1\. 流程块：/);
   assert.match(agentPanelSource, /2\. 流程关系：/);
   assert.match(agentPanelSource, /3\. 建模约束：/);
-  assert.match(agentPanelSource, /开始 → 贮存 → 运输 → 装舰 → 值班 → 结束/);
+  assert.match(agentPanelSource, /开始 → 贮存 → 运输 → 安装 → 值班 → 结束/);
   assert.match(
     agentPanelSource,
-    /仅贮存和值班采用嵌套子流程，运输和装舰采用普通任务节点/,
+    /仅贮存和值班采用嵌套子流程，运输和安装采用普通任务节点/,
   );
   assert.doesNotMatch(agentPanelSource, /请用日常语言描述你希望建立的业务流程/);
 });

@@ -57,7 +57,7 @@ const INITIAL_MESSAGES = [
   },
   {
     role: "assistant",
-    text: "例如：创建一个装备保障流程，包含任务准备、执行任务、任务结束，依次执行。",
+    text: "例如：创建一个民用设备保障流程，包含任务准备、执行任务、任务结束，依次执行。",
   },
 ];
 
@@ -1689,7 +1689,7 @@ export default function App() {
 
     const entityCount = Number(project.missile_count);
     if (!Number.isInteger(entityCount) || entityCount < 1) {
-      fail("导弹总数量必须是大于等于 1 的整数。");
+      fail("设备总数量必须是大于等于 1 的整数。");
       return;
     }
     const samplesPerCandidate = Number(simulationForm.samples_per_candidate);
